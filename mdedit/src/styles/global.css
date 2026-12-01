@@ -1,0 +1,188 @@
+/* Global reset and design tokens for Tildex */
+
+:root {
+  --font-ui: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+
+  --ui-font-size: 13px;
+  --ui-toolbar-height: 40px;
+  --ui-tab-height: 36px;
+  --ui-statusbar-height: 26px;
+  --ui-tree-py: 5px;
+
+  --color-bg: #ffffff;
+  --color-surface: #f7f7f8;
+  --color-surface-elevated: #ffffff;
+  --color-border: #e4e4e7;
+  --color-border-subtle: #f0f0f2;
+  --color-accent: #2563eb;
+  --color-accent-hover: #1d4ed8;
+  --color-accent-subtle: rgba(37, 99, 235, 0.12);
+
+  --color-text: #111111;
+  --color-text-secondary: #52525b;
+  --color-muted: #71717a;
+
+  --color-toolbar-bg: #f7f7f8;
+  --color-toolbar-text: #27272a;
+  --color-toolbar-hover: #e4e4e7;
+  --color-toolbar-active: var(--color-accent-subtle);
+
+  --color-tabbar-bg: #f1f1f3;
+  --color-tab-text: #52525b;
+  --color-tab-hover: #e4e4e7;
+  --color-tab-active-bg: #ffffff;
+  --color-tab-active-text: #111111;
+
+  --color-sidebar-bg: #f7f7f8;
+  --color-sidebar-text: #27272a;
+  --color-sidebar-hover: #e4e4e7;
+  --color-sidebar-header: #71717a;
+
+  --color-editor-bg: #ffffff;
+  --color-editor-active-line: rgba(0, 0, 0, 0.035);
+  --color-editor-selection: rgba(37, 99, 235, 0.16);
+
+  --color-preview-bg: #ffffff;
+  --color-preview-text: #18181b;
+  --color-code-bg: rgba(0, 0, 0, 0.06);
+  --color-pre-bg: #f4f4f5;
+  --color-link: var(--color-accent);
+  --color-quote-border: #d4d4d8;
+  --color-table-border: #e4e4e7;
+  --color-th-bg: #f4f4f5;
+  --color-tr-even: #fafafa;
+
+  --color-dirty: #d97706;
+  --color-success: #16a34a;
+  --color-danger: #dc2626;
+  --color-danger-bg: rgba(220, 38, 38, 0.08);
+  --color-cursor: var(--color-accent);
+
+  --color-statusbar-bg: #f7f7f8;
+  --color-statusbar-text: #52525b;
+
+  --color-mark-bg: rgba(250, 204, 21, 0.45);
+  --color-mark-text: #111111;
+}
+
+:root.dark {
+  --color-bg: #080808;
+  --color-surface: #0e0e0e;
+  --color-surface-elevated: #161616;
+  --color-border: #262626;
+  --color-border-subtle: #1a1a1a;
+  --color-accent: #3b82f6;
+  --color-accent-hover: #2563eb;
+  --color-accent-subtle: rgba(255, 255, 255, 0.09);
+
+  --color-text: #f2f2f2;
+  --color-text-secondary: #a3a3a3;
+  --color-muted: #737373;
+
+  --color-toolbar-bg: #0c0c0c;
+  --color-toolbar-text: #d4d4d4;
+  --color-toolbar-hover: #1f1f1f;
+  --color-toolbar-active: var(--color-accent-subtle);
+
+  --color-tabbar-bg: #0a0a0a;
+  --color-tab-text: #8a8a8a;
+  --color-tab-hover: #161616;
+  --color-tab-active-bg: #080808;
+  --color-tab-active-text: #ffffff;
+
+  --color-sidebar-bg: #0b0b0b;
+  --color-sidebar-text: #d4d4d4;
+  --color-sidebar-hover: #1a1a1a;
+  --color-sidebar-header: #737373;
+
+  --color-editor-bg: #080808;
+  --color-editor-active-line: rgba(255, 255, 255, 0.045);
+  --color-editor-selection: rgba(255, 255, 255, 0.16);
+
+  --color-preview-bg: #080808;
+  --color-preview-text: #e5e5e5;
+  --color-code-bg: rgba(255, 255, 255, 0.08);
+  --color-pre-bg: #111111;
+  --color-link: var(--color-accent);
+  --color-quote-border: #333333;
+  --color-table-border: #262626;
+  --color-th-bg: #121212;
+  --color-tr-even: #0e0e0e;
+
+  --color-dirty: #fbbf24;
+  --color-success: #22c55e;
+  --color-danger: #f87171;
+  --color-danger-bg: rgba(248, 113, 113, 0.14);
+  --color-cursor: var(--color-accent);
+
+  --color-statusbar-bg: #0b0b0b;
+  --color-statusbar-text: #a3a3a3;
+
+  --color-mark-bg: rgba(250, 204, 21, 0.28);
+  --color-mark-text: #fef08a;
+}
+
+:root[data-density="compact"] {
+  --ui-toolbar-height: 34px;
+  --ui-tab-height: 30px;
+  --ui-statusbar-height: 22px;
+  --ui-tree-py: 3px;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  height: 100%;
+  width: 100%;
+  font-family: var(--font-ui);
+  font-size: var(--ui-font-size);
+  color: var(--color-text);
+  background: var(--color-bg);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  /* Prevent text selection on UI chrome */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+button, input, select, textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+/* Allow text selection inside editor and preview */
+.cm-editor, .preview-content, input, textarea, select {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.32);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.55);
+}
+
+/* Focus ring */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}

@@ -1,0 +1,46 @@
+/* Print stylesheet — used when Ctrl+P / PDF export is triggered */
+@media print {
+  .toolbar, .tab-bar, .status-bar, .sidebar,
+  .find-replace, .find-folder, .settings-panel,
+  .command-palette, .quick-open, .divider,
+  .outline {
+    display: none !important;
+  }
+
+  .app {
+    height: auto;
+    overflow: visible;
+  }
+
+  .main-area, .split-container {
+    overflow: visible;
+    height: auto;
+  }
+
+  .editor-area {
+    display: none !important;
+  }
+
+  .preview-area {
+    flex: 1 !important;
+    overflow: visible;
+  }
+
+  .preview-pane {
+    overflow: visible;
+    padding: 0;
+  }
+
+  .preview-content {
+    padding: 0;
+    font-size: 12pt;
+    line-height: 1.6;
+    color: #000;
+  }
+
+  .preview-content a { color: #000; }
+  .preview-content pre { white-space: pre-wrap; }
+  .preview-content img { max-width: 100%; page-break-inside: avoid; }
+  .preview-content h1, .preview-content h2, .preview-content h3 { page-break-after: avoid; }
+  .preview-content table { page-break-inside: avoid; }
+}

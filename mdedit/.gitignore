@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+.vite/
+.svelte-kit/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/WixTools/
+src-tauri/gen/schemas/
+*.msi
+*.exe
+*.nsis
+*.dll
+*.lib
+*.exp
+*.pdb
+*.dmg
+*.app
+*.AppImage
+*.deb
+*.rpm
+!src-tauri/icons/
+
+# App runtime recovery & temp files
+.tildex_recovery_*.md
+.tildex_tmp_*
+.mdedit_recovery_*.md
+.mdedit_tmp_*
+
+# Environment & logs
+.env
+.env.*
+!.env.example
+*.log
+npm-debug.log*
+
+# Test coverage
+coverage/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo

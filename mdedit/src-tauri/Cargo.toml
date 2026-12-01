@@ -1,0 +1,62 @@
+[package]
+name = "tildex"
+version = "1.0.0"
+description = "Fast, offline Markdown editor and viewer"
+authors = ["Tildex"]
+edition = "2021"
+
+[lib]
+name = "tildex_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["devtools"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-shell = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Markdown parsing — CommonMark + GFM
+pulldown-cmark = { version = "0.12", features = [] }
+
+# HTML sanitization
+ammonia = "4"
+
+# Syntax highlighting (Rust-side, no JS needed)
+syntect = { version = "5", default-features = false, features = ["default-themes", "default-syntaxes", "html", "regex-fancy"] }
+
+# File watching
+notify = { version = "6", default-features = false, features = ["macos_kqueue"] }
+
+# Fuzzy folder search (ripgrep internals)
+ignore = "0.4"
+grep-searcher = "0.1"
+grep-regex = "0.1"
+# regex is required by grep-regex
+regex = "1"
+
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+
+# Lazy statics
+once_cell = "1"
+
+# Logging
+log = "0.4"
+
+# Platform config dir for recent files
+dirs-next = "2.0"
+
+[profile.dev]
+incremental = true
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
