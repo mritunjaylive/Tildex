@@ -87,7 +87,8 @@ Built with **Tauri 2** (Rust + WebView2) · **Svelte 5** · **TypeScript** · **
 ## Getting started
 
 ```powershell
-# 1. Install JS dependencies
+# 1. Enter the app directory and install JS dependencies
+cd mdedit
 npm install
 
 # 2. Run in dev mode (opens window with hot reload)
@@ -98,40 +99,41 @@ npm run tauri build
 ```
 
 The release build produces:
-- `src-tauri/target/release/bundle/nsis/Tildex_1.0.0_x64-setup.exe` — NSIS installer (adds `"Open with Tildex"` context menu)
-- `src-tauri/target/release/bundle/msi/Tildex_1.0.0_x64_en-US.msi` — MSI installer
-- `src-tauri/target/release/Tildex.exe` — portable executable
+- `mdedit/src-tauri/target/release/bundle/nsis/Tildex_1.0.0_x64-setup.exe` — NSIS installer (adds `"Open with Tildex"` context menu)
+- `mdedit/src-tauri/target/release/bundle/msi/Tildex_1.0.0_x64_en-US.msi` — MSI installer
+- `mdedit/src-tauri/target/release/Tildex.exe` — portable executable
 
 ---
 
 ## Project structure
 
 ```
-├── public/                       # Web favicon (favicon.svg)
-├── src/                          # Svelte 5 frontend
-│   ├── lib/
-│   │   ├── editor/               # CodeMirror 6 setup, syntax schemes, keymaps, lists
-│   │   ├── preview/              # Block renderer, DOM patcher, math, mermaid, scroll sync
-│   │   ├── stores/               # Tabs, settings, workspace, session
-│   │   └── components/           # Toolbar, TabBar, Sidebar, EditorPane, PreviewPane, Modals
-│   ├── styles/                   # Design tokens, global CSS, print stylesheet
-│   ├── App.svelte                # Root component
-│   └── main.ts
-├── src-tauri/                    # Rust backend (Tauri 2)
-│   ├── icons/                    # Generated app icons (ICO, ICNS, PNG, Store logos)
-│   ├── nsis/hooks.nsh            # NSIS install/uninstall context menu hooks
-│   └── src/
-│       ├── render/               # pulldown-cmark parser, block cache, ammonia, syntect
-│       ├── fs/                   # Atomic I/O, recovery, recent files, multi-file watcher
-│       ├── search/               # Find-in-folder (ripgrep internals)
-│       ├── export/               # Standalone HTML export, embedded CSS
-│       ├── os.rs                 # Windows Explorer "Open with Tildex" context menu
-│       ├── lib.rs                # Tauri setup, startup CLI/context-menu file handling
-│       └── main.rs
-├── tests/
-│   ├── fixtures/basic.md
-│   └── patcher.test.ts           # Vitest DOM patcher unit tests
-└── README.md
+├── README.md
+└── mdedit/
+    ├── public/                       # Web favicon (favicon.svg)
+    ├── src/                          # Svelte 5 frontend
+    │   ├── lib/
+    │   │   ├── editor/               # CodeMirror 6 setup, syntax schemes, keymaps, lists
+    │   │   ├── preview/              # Block renderer, DOM patcher, math, mermaid, scroll sync
+    │   │   ├── stores/               # Tabs, settings, workspace, session
+    │   │   └── components/           # Toolbar, TabBar, Sidebar, EditorPane, PreviewPane, Modals
+    │   ├── styles/                   # Design tokens, global CSS, print stylesheet
+    │   ├── App.svelte                # Root component
+    │   └── main.ts
+    ├── src-tauri/                    # Rust backend (Tauri 2)
+    │   ├── icons/                    # Generated app icons (ICO, ICNS, PNG, Store logos)
+    │   ├── nsis/hooks.nsh            # NSIS install/uninstall context menu hooks
+    │   └── src/
+    │       ├── render/               # pulldown-cmark parser, block cache, ammonia, syntect
+    │       ├── fs/                   # Atomic I/O, recovery, recent files, multi-file watcher
+    │       ├── search/               # Find-in-folder (ripgrep internals)
+    │       ├── export/               # Standalone HTML export, embedded CSS
+    │       ├── os.rs                 # Windows Explorer "Open with Tildex" context menu
+    │       ├── lib.rs                # Tauri setup, startup CLI/context-menu file handling
+    │       └── main.rs
+    └── tests/
+        ├── fixtures/basic.md
+        └── patcher.test.ts           # Vitest DOM patcher unit tests
 ```
 
 ---
