@@ -1,7 +1,25 @@
+use serde::Serialize;
 use tauri::command;
 
 #[cfg(target_os = "windows")]
-const SUPPORTED_EXTENSIONS: &[&str] = &[".md", ".markdown", ".mdown"];
+const SUPPORTED_EXTENSIONS: &[&str] = &[".md", ".markdown", ".mdown", ".txt"];
+
+const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/mritunjaylive/Tildex/releases/latest";
+const GITHUB_RELEASES_LIST_API: &str = "https://api.github.com/repos/mritunjaylive/Tildex/releases?per_page=1";
+
+#[derive(Debug, Serialize)]
+pub struct UpdateCheckResult {
+    pub has_update: bool,
+    pub latest_version: String,
+    pub tag_name: String,
+    pub release_name: String,
+    pub release_url: String,
+    pub published_at: String,
+    pub asset_name: Option<String>,
+    pub download_url: Option<String>,
+    pub asset_size: Option<u64>,
+    pub message: String,
+}
 
 #[cfg(target_os = "windows")]
 fn run_reg(args: &[&str]) -> Result<std::process::Output, String> {
@@ -91,5 +109,275 @@ pub fn unregister_context_menu() -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
         Err("Explorer context menu integration is only supported on Windows.".to_string())
+    }
+}
+
+fn run_curl_json(url: &str) -> Result<(u16, String), String> {
+    let mut cmd = std::process::Command::new("curl");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd
+        .args([
+            "-sL",
+            "-w",
+            "\n%{http_code}",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: Tildex-Updater/1.0",
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("Failed to invoke curl: {e}"))?;
+
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let (body, code_str) = match raw.rfind('\n') {
+        Some(idx) => (&raw[..idx], raw[idx + 1..].trim()),
+        None => ("", raw.trim()),
+    };
+    let code = code_str.parse::<u16>().unwrap_or(0);
+    if code == 0 && !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok((code, body.to_string()))
+}
+
+fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    let core = cleaned.split(['-', '+']).next()?.trim();
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+fn extract_version_from_asset_name(name: &str) -> Option<String> {
+    for seg in name.split(['_', '-']) {
+        if let Some((a, b, c)) = parse_semver_tuple(seg) {
+            return Some(format!("{a}.{b}.{c}"));
+        }
+    }
+    None
+}
+
+fn is_newer_version(current: &str, candidate: &str) -> bool {
+    match (parse_semver_tuple(current), parse_semver_tuple(candidate)) {
+        (Some(cur), Some(cand)) => cand > cur,
+        _ => false,
+    }
+}
+
+/// Check GitHub Releases (`mritunjaylive/Tildex`) for the latest Windows distribution.
+#[command]
+pub async fn check_github_update(current_version: String) -> Result<UpdateCheckResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let (code, body) = run_curl_json(GITHUB_RELEASES_API)?;
+        let release: serde_json::Value = if code == 200 {
+            serde_json::from_str(&body).map_err(|e| format!("Invalid GitHub JSON: {e}"))?
+        } else if code == 404 {
+            let (list_code, list_body) = run_curl_json(GITHUB_RELEASES_LIST_API)?;
+            if list_code != 200 {
+                return Ok(UpdateCheckResult {
+                    has_update: false,
+                    latest_version: current_version.clone(),
+                    tag_name: String::new(),
+                    release_name: String::new(),
+                    release_url: "https://github.com/mritunjaylive/Tildex/releases".to_string(),
+                    published_at: String::new(),
+                    asset_name: None,
+                    download_url: None,
+                    asset_size: None,
+                    message: format!("Version {current_version} (no GitHub releases published yet)"),
+                });
+            }
+            let arr: Vec<serde_json::Value> =
+                serde_json::from_str(&list_body).map_err(|e| format!("Invalid release list: {e}"))?;
+            match arr.into_iter().next() {
+                Some(first) => first,
+                None => {
+                    return Ok(UpdateCheckResult {
+                        has_update: false,
+                        latest_version: current_version.clone(),
+                        tag_name: String::new(),
+                        release_name: String::new(),
+                        release_url: "https://github.com/mritunjaylive/Tildex/releases".to_string(),
+                        published_at: String::new(),
+                        asset_name: None,
+                        download_url: None,
+                        asset_size: None,
+                        message: format!("Version {current_version} (no GitHub releases published yet)"),
+                    });
+                }
+            }
+        } else {
+            return Err(format!("GitHub API returned HTTP {code}"));
+        };
+
+        let tag_name = release["tag_name"].as_str().unwrap_or("").to_string();
+        let release_name = release["name"].as_str().unwrap_or(&tag_name).to_string();
+        let release_url = release["html_url"]
+            .as_str()
+            .unwrap_or("https://github.com/mritunjaylive/Tildex/releases")
+            .to_string();
+        let published_at = release["published_at"].as_str().unwrap_or("").to_string();
+
+        let assets = release["assets"].as_array().cloned().unwrap_or_default();
+        let mut chosen: Option<(String, String, Option<u64>)> = None;
+        for priority in [0u8, 1u8, 2u8] {
+            for asset in &assets {
+                let name = asset["name"].as_str().unwrap_or("");
+                let lower = name.to_lowercase();
+                let matches = match priority {
+                    0 => lower.ends_with("-setup.exe") || (lower.ends_with(".exe") && lower.contains("setup")),
+                    1 => lower.ends_with(".msi"),
+                    _ => lower.ends_with(".exe"),
+                };
+                if matches {
+                    if let Some(url) = asset["browser_download_url"].as_str() {
+                        chosen = Some((name.to_string(), url.to_string(), asset["size"].as_u64()));
+                        break;
+                    }
+                }
+            }
+            if chosen.is_some() {
+                break;
+            }
+        }
+
+        let tag_ver = parse_semver_tuple(&tag_name).map(|(a, b, c)| format!("{a}.{b}.{c}"));
+        let asset_ver = chosen
+            .as_ref()
+            .and_then(|(n, _, _)| extract_version_from_asset_name(n));
+        let latest_version = tag_ver
+            .or(asset_ver)
+            .unwrap_or_else(|| current_version.clone());
+
+        let semver_newer = is_newer_version(&current_version, &latest_version);
+        let is_rolling_latest = tag_name.eq_ignore_ascii_case("latest");
+        let has_installer = chosen.is_some();
+        let has_update = semver_newer || (is_rolling_latest && has_installer);
+
+        let message = if semver_newer {
+            format!("Update available: v{latest_version}")
+        } else if is_rolling_latest && has_installer {
+            let date_short = published_at.get(..10).unwrap_or(&published_at);
+            if date_short.is_empty() {
+                format!("Latest GitHub build available (v{latest_version}).")
+            } else {
+                format!("Latest GitHub build available (v{latest_version}, {date_short}).")
+            }
+        } else {
+            format!("You are on the latest version (v{current_version}).")
+        };
+
+        Ok(UpdateCheckResult {
+            has_update,
+            latest_version,
+            tag_name,
+            release_name,
+            release_url,
+            published_at,
+            asset_name: chosen.as_ref().map(|(n, _, _)| n.clone()),
+            download_url: chosen.as_ref().map(|(_, u, _)| u.clone()),
+            asset_size: chosen.as_ref().and_then(|(_, _, s)| *s),
+            message,
+        })
+    })
+    .await
+    .map_err(|e| format!("Update check task failed: {e}"))?
+}
+
+/// Download a Windows installer (.exe / .msi) from GitHub Releases and launch it.
+#[command]
+pub async fn download_and_install_update(
+    download_url: String,
+    asset_name: String,
+) -> Result<String, String> {
+    if !download_url.starts_with("https://github.com/")
+        && !download_url.starts_with("https://objects.githubusercontent.com/")
+        && !download_url.starts_with("https://release-assets.githubusercontent.com/")
+    {
+        return Err("Refusing update download from untrusted host.".to_string());
+    }
+
+    let safe_name: String = asset_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let lower = safe_name.to_lowercase();
+    if !(lower.ends_with(".exe") || lower.ends_with(".msi")) {
+        return Err("Unsupported update asset type (expected .exe or .msi).".to_string());
+    }
+
+    let dest = std::env::temp_dir().join(&safe_name);
+    let dest_str = dest.to_string_lossy().into_owned();
+
+    tokio::task::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new("curl");
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let out = cmd
+            .args([
+                "-fSL",
+                "--retry",
+                "2",
+                "-H",
+                "User-Agent: Tildex-Updater/1.0",
+                "-o",
+                &dest_str,
+                &download_url,
+            ])
+            .output()
+            .map_err(|e| format!("Failed to download installer: {e}"))?;
+
+        if !out.status.success() {
+            return Err(format!(
+                "Download failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+
+        let meta = std::fs::metadata(&dest).map_err(|e| format!("Downloaded file missing: {e}"))?;
+        if meta.len() < 50_000 {
+            return Err("Downloaded file appears incomplete or invalid.".to_string());
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new("cmd")
+                .args(["/C", "start", "", &dest_str])
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .map_err(|e| format!("Failed to launch installer: {e}"))?;
+        }
+
+        Ok(dest_str)
+    })
+    .await
+    .map_err(|e| format!("Update installer task failed: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_semver_comparison_and_asset_version() {
+        assert!(is_newer_version("1.0.0", "1.0.1"));
+        assert!(is_newer_version("1.0.0", "v1.1.0"));
+        assert!(!is_newer_version("1.0.0", "1.0.0"));
+        assert!(!is_newer_version("1.2.0", "1.1.9"));
+        assert_eq!(
+            extract_version_from_asset_name("Tildex_1.2.3_x64-setup.exe"),
+            Some("1.2.3".to_string())
+        );
     }
 }

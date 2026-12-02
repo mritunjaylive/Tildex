@@ -1,30 +1,58 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
-  import { createEditor, reconfigureEditor } from "../editor/setup";
+  import { createEditor, reconfigureEditor, type SelectionSnapshot } from "../editor/setup";
+  import { moveLineUpCmd, moveLineDownCmd, duplicateLineCmd, deleteLineCmd, joinLinesCmd, sortSelectedLinesAsc } from "../editor/lineOps";
   import { EditorView } from "@codemirror/view";
   import { EditorSelection } from "@codemirror/state";
-  import { findNext, findPrevious, replaceNext, replaceAll, openSearchPanel, setSearchQuery, SearchQuery } from "@codemirror/search";
+  import { findNext, findPrevious, replaceNext, replaceAll, setSearchQuery, SearchQuery } from "@codemirror/search";
+  import { undo, redo } from "@codemirror/commands";
   import type { Settings } from "../stores/settings";
+  import type { FindOptions, ReplacePreviewItem } from "./FindReplace.svelte";
+  import type { ColAlign, TableData } from "./TableEditorModal.svelte";
+  import SelectionToolbar from "./SelectionToolbar.svelte";
 
   interface Props {
     content?: string;
     settings: Settings;
     isDark?: boolean;
+    isPlainText?: boolean;
+    showSelectionToolbar?: boolean;
     onChange: (text: string) => void;
-    onCursorChange: (line: number, col: number, selLen: number, lineCount: number) => void;
+    onCursorChange: (line: number, col: number, selLen: number, lineCount: number, selWords?: number) => void;
     onScroll?: (view: EditorView) => void;
+    onscrollProgress?: (pct: number) => void;
+    onImagePaste?: (ext: string, bytes: number[]) => void;
+    onAiRewrite?: (selectedText: string) => void;
   }
 
-  let { content = "", settings, isDark = false, onChange, onCursorChange, onScroll }: Props = $props();
+  let {
+    content = "",
+    settings,
+    isDark = false,
+    isPlainText = false,
+    showSelectionToolbar = true,
+    onChange,
+    onCursorChange,
+    onScroll,
+    onscrollProgress,
+    onImagePaste,
+    onAiRewrite,
+  }: Props = $props();
 
   let container: HTMLElement;
   let view: EditorView | null = null;
+  let selectionSnapshot = $state<SelectionSnapshot | null>(null);
+  let editorFocused = $state(false);
 
   onMount(() => {
     view = createEditor(container, {
       content,
       onChange,
-      onSelectionChange: onCursorChange,
+      onSelectionChange: (l, c, selLen, lineCount, snap) => {
+        selectionSnapshot = snap ?? null;
+        onCursorChange(l, c, selLen, lineCount, snap?.selWords ?? 0);
+      },
+      onImagePaste,
       wordWrap: settings.wordWrap,
       lineNumbers: settings.lineNumbers,
       fontSize: settings.fontSize,
@@ -33,16 +61,24 @@
       fontLigatures: settings.fontLigatures,
       tabSize: settings.tabSize,
       highlightActiveLine: settings.highlightActiveLine,
+      typewriterMode: settings.typewriterMode,
+      focusMode: settings.focusMode,
+      focusScope: settings.focusScope,
+      livePreview: settings.livePreview,
+      spellCheck: settings.spellCheck,
+      keymapMode: settings.keymapMode,
       editorColorScheme: settings.editorColorScheme,
       isDark,
+      isPlainText,
     });
 
-    // Forward scroll events for scroll sync
-    if (onScroll) {
-      view.scrollDOM.addEventListener("scroll", () => {
-        if (view) onScroll(view);
-      }, { passive: true });
-    }
+    view.scrollDOM.addEventListener("scroll", () => {
+      if (!view) return;
+      onScroll?.(view);
+      const el = view.scrollDOM;
+      const max = el.scrollHeight - el.clientHeight;
+      onscrollProgress?.(max > 0 ? Math.min(100, Math.max(0, (el.scrollTop / max) * 100)) : 0);
+    }, { passive: true });
   });
 
   onDestroy(() => { view?.destroy(); });
@@ -57,8 +93,15 @@
     const fontLigatures = settings.fontLigatures;
     const tabSize = settings.tabSize;
     const highlightActiveLine = settings.highlightActiveLine;
+    const typewriterMode = settings.typewriterMode;
+    const focusMode = settings.focusMode;
+    const focusScope = settings.focusScope;
+    const livePreview = settings.livePreview;
+    const spellCheck = settings.spellCheck;
+    const keymapMode = settings.keymapMode;
     const editorColorScheme = settings.editorColorScheme;
     const dark = isDark;
+    const plainText = isPlainText;
     if (!view) return;
     reconfigureEditor(view, {
       wordWrap,
@@ -69,8 +112,15 @@
       fontLigatures,
       tabSize,
       highlightActiveLine,
+      typewriterMode,
+      focusMode,
+      focusScope,
+      livePreview,
+      spellCheck,
+      keymapMode,
       editorColorScheme,
       isDark: dark,
+      isPlainText: plainText,
     });
   });
 
@@ -84,10 +134,45 @@
     });
   }
 
+  /** Insert arbitrary markdown text at the current cursor/selection */
+  export function insertText(text: string) {
+    if (!view) return;
+    const range = view.state.selection.main;
+    view.dispatch({
+      changes: { from: range.from, to: range.to, insert: text },
+      selection: { anchor: range.from + text.length },
+      scrollIntoView: true,
+    });
+    view.focus();
+  }
+
+  /** Toggle a task list checkbox between [ ] and [x] in source lines [lineStart..lineEnd] (0-indexed) */
+  export function toggleTaskAt(lineStart: number, lineEnd: number, indexInBlock: number, checked: boolean) {
+    if (!view) return;
+    const doc = view.state.doc;
+    const startLine = Math.max(1, lineStart + 1);
+    const endLine = Math.min(doc.lines, lineEnd + 1);
+    let seen = 0;
+
+    for (let ln = startLine; ln <= endLine; ln++) {
+      const line = doc.line(ln);
+      const m = line.text.match(/^(\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\])/);
+      if (m) {
+        if (seen === indexInBlock) {
+          const bracketOffset = line.from + m[1].length;
+          view.dispatch({
+            changes: { from: bracketOffset, to: bracketOffset + 1, insert: checked ? "x" : " " },
+          });
+          return;
+        }
+        seen++;
+      }
+    }
+  }
+
   /** Jump editor cursor to a specific line (1-indexed from outline; 0-indexed from preview click) */
   export function jumpToLine(lineNumber: number) {
     if (!view) return;
-    // Accept both 0-indexed and 1-indexed gracefully
     const doc = view.state.doc;
     const lineIdx = Math.max(1, Math.min(lineNumber + 1, doc.lines));
     const line = doc.line(lineIdx);
@@ -98,59 +183,214 @@
     view.focus();
   }
 
-  /** Find text in editor */
-  export function triggerFind(detail: {
-    query: string;
-    caseSensitive: boolean;
-    useRegex: boolean;
-    direction: "next" | "prev";
-  }) {
-    if (!view) return;
-    openSearchPanel(view);
+  function computeMatchInfo(sq: SearchQuery): { current: number; total: number } {
+    if (!view || !sq.search || !sq.valid) return { current: 0, total: 0 };
+    const sel = view.state.selection.main;
+    const cursor = sq.getCursor(view.state);
+    let total = 0;
+    let current = 0;
+    let next = cursor.next();
+    while (!next.done) {
+      total++;
+      if (next.value.from === sel.from && next.value.to === sel.to) {
+        current = total;
+      } else if (current === 0 && next.value.from >= sel.from) {
+        current = total;
+      }
+      if (total >= 5000) break;
+      next = cursor.next();
+    }
+    if (total > 0 && current === 0) current = 1;
+    return { current, total };
+  }
+
+  /** Highlight matches without moving cursor, returning match count info */
+  export function updateSearch(detail: FindOptions): { current: number; total: number } {
+    if (!view) return { current: 0, total: 0 };
     const sq = new SearchQuery({
       search: detail.query,
       caseSensitive: detail.caseSensitive,
       regexp: detail.useRegex,
+      wholeWord: detail.wholeWord,
+    });
+    view.dispatch({ effects: setSearchQuery.of(sq) });
+    return computeMatchInfo(sq);
+  }
+
+  /** Find next/prev match in editor and return match count info */
+  export function triggerFind(detail: FindOptions & { direction: "next" | "prev" }): { current: number; total: number } {
+    if (!view) return { current: 0, total: 0 };
+    const sq = new SearchQuery({
+      search: detail.query,
+      caseSensitive: detail.caseSensitive,
+      regexp: detail.useRegex,
+      wholeWord: detail.wholeWord,
     });
     view.dispatch({ effects: setSearchQuery.of(sq) });
     if (detail.direction === "next") findNext(view);
     else findPrevious(view);
+    return computeMatchInfo(sq);
   }
 
   /** Replace current match */
-  export function triggerReplace(detail: {
-    query: string;
-    replacement: string;
-    caseSensitive: boolean;
-    useRegex: boolean;
-  }) {
-    if (!view) return;
+  export function triggerReplace(detail: FindOptions & { replacement: string }): { current: number; total: number } {
+    if (!view) return { current: 0, total: 0 };
     const sq = new SearchQuery({
       search: detail.query,
       replace: detail.replacement,
       caseSensitive: detail.caseSensitive,
       regexp: detail.useRegex,
+      wholeWord: detail.wholeWord,
     });
     view.dispatch({ effects: setSearchQuery.of(sq) });
     replaceNext(view);
+    return computeMatchInfo(sq);
   }
 
   /** Replace all matches */
-  export function triggerReplaceAll(detail: {
-    query: string;
-    replacement: string;
-    caseSensitive: boolean;
-    useRegex: boolean;
-  }) {
-    if (!view) return;
+  export function triggerReplaceAll(detail: FindOptions & { replacement: string }): { current: number; total: number } {
+    if (!view) return { current: 0, total: 0 };
     const sq = new SearchQuery({
       search: detail.query,
       replace: detail.replacement,
       caseSensitive: detail.caseSensitive,
       regexp: detail.useRegex,
+      wholeWord: detail.wholeWord,
     });
     view.dispatch({ effects: setSearchQuery.of(sq) });
     replaceAll(view);
+    return computeMatchInfo(sq);
+  }
+
+  /** Preview all replacements without applying */
+  export function getReplacePreview(detail: FindOptions & { replacement: string }): ReplacePreviewItem[] {
+    if (!view || !detail.query) return [];
+    const sq = new SearchQuery({
+      search: detail.query,
+      replace: detail.replacement,
+      caseSensitive: detail.caseSensitive,
+      regexp: detail.useRegex,
+      wholeWord: detail.wholeWord,
+    });
+    if (!sq.valid) return [];
+    const doc = view.state.doc;
+    const cursor = sq.getCursor(view.state);
+    const items: ReplacePreviewItem[] = [];
+    let next = cursor.next();
+    while (!next.done && items.length < 100) {
+      const line = doc.lineAt(next.value.from);
+      const before = line.text;
+      const offsetStart = Math.max(0, next.value.from - line.from);
+      const offsetEnd = Math.min(line.text.length, next.value.to - line.from);
+      const after = before.slice(0, offsetStart) + detail.replacement + before.slice(offsetEnd);
+      items.push({ line: line.number, before: before.trim(), after: after.trim() });
+      next = cursor.next();
+    }
+    return items;
+  }
+
+  /** Run explicit line operations */
+  export function runLineOp(op: "moveUp" | "moveDown" | "duplicate" | "delete" | "join" | "sort") {
+    if (!view) return;
+    if (op === "moveUp") moveLineUpCmd(view);
+    else if (op === "moveDown") moveLineDownCmd(view);
+    else if (op === "duplicate") duplicateLineCmd(view);
+    else if (op === "delete") deleteLineCmd(view);
+    else if (op === "join") joinLinesCmd(view);
+    else if (op === "sort") sortSelectedLinesAsc(view);
+    view.focus();
+  }
+
+  /** Parse Markdown table surrounding the cursor (if any) */
+  export function getTableAtCursor(): TableData | null {
+    if (!view) return null;
+    const doc = view.state.doc;
+    const cursorLn = doc.lineAt(view.state.selection.main.head).number;
+    const isTableRow = (ln: number) => doc.line(ln).text.trim().startsWith("|");
+    if (!isTableRow(cursorLn)) return null;
+
+    let start = cursorLn;
+    while (start > 1 && isTableRow(start - 1)) start--;
+    let end = cursorLn;
+    while (end < doc.lines && isTableRow(end + 1)) end++;
+    if (end - start + 1 < 2) return null;
+
+    const splitCells = (raw: string) =>
+      raw
+        .trim()
+        .replace(/^\|/, "")
+        .replace(/\|$/, "")
+        .split("|")
+        .map((s) => s.trim());
+
+    const headers = splitCells(doc.line(start).text);
+    const sepCells = splitCells(doc.line(start + 1).text);
+    if (!sepCells.every((c) => /^:?-+:?$/.test(c))) return null;
+
+    const alignments: ColAlign[] = headers.map((_, i) => {
+      const s = sepCells[i] ?? "---";
+      if (s.startsWith(":") && s.endsWith(":")) return "center";
+      if (s.endsWith(":")) return "right";
+      return "left";
+    });
+
+    const rows: string[][] = [];
+    for (let ln = start + 2; ln <= end; ln++) {
+      const cells = splitCells(doc.line(ln).text);
+      rows.push(headers.map((_, i) => cells[i] ?? ""));
+    }
+    if (rows.length === 0) rows.push(headers.map(() => ""));
+
+    return {
+      from: doc.line(start).from,
+      to: doc.line(end).to,
+      headers,
+      alignments,
+      rows,
+    };
+  }
+
+  export function replaceRange(from: number, to: number, text: string) {
+    if (!view) return;
+    view.dispatch({
+      changes: { from, to, insert: text },
+      selection: { anchor: from + text.length },
+      scrollIntoView: true,
+    });
+    view.focus();
+  }
+
+  export function getSelectedText(): string {
+    if (!view) return "";
+    const r = view.state.selection.main;
+    return r.empty ? "" : view.state.sliceDoc(r.from, r.to);
+  }
+
+  export function replaceSelection(text: string) {
+    if (!view) return;
+    const r = view.state.selection.main;
+    view.dispatch({
+      changes: { from: r.from, to: r.to, insert: text },
+      selection: { anchor: r.from, head: r.from + text.length },
+      scrollIntoView: true,
+    });
+    view.focus();
+  }
+
+  export function getView(): EditorView | null {
+    return view;
+  }
+
+  export function triggerUndo() {
+    if (!view) return;
+    undo(view);
+    view.focus();
+  }
+
+  export function triggerRedo() {
+    if (!view) return;
+    redo(view);
+    view.focus();
   }
 
   /** Dispatch a toolbar formatting command */
@@ -164,10 +404,20 @@
       case "bold":           { const s = state.sliceDoc(range.from, range.to) || "bold text"; insert = `**${s}**`; break; }
       case "italic":         { const s = state.sliceDoc(range.from, range.to) || "italic text"; insert = `_${s}_`; break; }
       case "strikethrough":  { const s = state.sliceDoc(range.from, range.to) || "text"; insert = `~~${s}~~`; break; }
+      case "highlight":      { const s = state.sliceDoc(range.from, range.to) || "highlight"; insert = `==${s}==`; break; }
+      case "sup":            { const s = state.sliceDoc(range.from, range.to) || "2"; insert = `^${s}^`; break; }
+      case "sub":            { const s = state.sliceDoc(range.from, range.to) || "2"; insert = `~${s}~`; break; }
       case "link":           { const s = state.sliceDoc(range.from, range.to) || "link text"; insert = `[${s}](url)`; break; }
+      case "image":          { const s = state.sliceDoc(range.from, range.to) || "alt text"; insert = `![${s}](path/to/image.png)`; break; }
       case "code":           { const s = state.sliceDoc(range.from, range.to) || "code"; insert = `\`${s}\``; break; }
       case "codeblock":      { const s = state.sliceDoc(range.from, range.to) || ""; insert = `\`\`\`\n${s}\n\`\`\``; break; }
+      case "table":          { insert = `\n| Column 1 | Column 2 |\n| --- | --- |\n| Cell 1 | Cell 2 |\n`; break; }
+      case "hr":             { insert = `\n---\n`; break; }
       case "quote":          { const s = state.sliceDoc(range.from, range.to) || "quote"; insert = `> ${s}`; break; }
+      case "callout":        { const s = state.sliceDoc(range.from, range.to) || "Note body."; insert = `\n> [!NOTE]\n> ${s}\n`; break; }
+      case "math":           { const s = state.sliceDoc(range.from, range.to) || "E = mc^2"; insert = `\n$$\n${s}\n$$\n`; break; }
+      case "mermaid":        { insert = `\n\`\`\`mermaid\nflowchart LR\n  A[Start] --> B[End]\n\`\`\`\n`; break; }
+      case "toc":            { insert = `\n[[TOC]]\n`; break; }
       case "h1":             { const s = state.sliceDoc(range.from, range.to) || "Heading 1"; insert = `# ${s}`; break; }
       case "h2":             { const s = state.sliceDoc(range.from, range.to) || "Heading 2"; insert = `## ${s}`; break; }
       case "h3":             { const s = state.sliceDoc(range.from, range.to) || "Heading 3"; insert = `### ${s}`; break; }
@@ -185,15 +435,52 @@
   }
 </script>
 
-<div
-  class="editor-pane"
-  bind:this={container}
-  aria-label="Markdown editor"
-  role="textbox"
-  aria-multiline="true"
-></div>
+<div class="editor-wrapper" onfocusin={() => { editorFocused = true; }} onfocusout={() => { setTimeout(() => { if (!container?.contains(document.activeElement)) editorFocused = false; }, 120); }}>
+  <div
+    class="editor-pane"
+    bind:this={container}
+    aria-label="Markdown editor"
+    role="textbox"
+    aria-multiline="true"
+  ></div>
+
+  {#if settings.showMinimap}
+    {@const lines = content.split("\n")}
+    <div class="minimap" aria-hidden="true" title="Click to jump">
+      {#each lines.slice(0, 220) as ln, i (i)}
+        <button
+          type="button"
+          class="mm-line"
+          class:heading={/^#{1,6}\s/.test(ln)}
+          style="width: {Math.min(100, Math.max(8, ln.trim().length * 1.4))}%"
+          aria-label="Jump to line {i + 1}"
+          onclick={() => jumpToLine(i)}
+        ></button>
+      {/each}
+    </div>
+  {/if}
+</div>
+
+{#if showSelectionToolbar}
+  <SelectionToolbar
+    visible={editorFocused && !!selectionSnapshot && selectionSnapshot.selLen > 0}
+    coords={selectionSnapshot?.coords ?? null}
+    onformat={(t) => dispatchFormat(t)}
+    onai={() => {
+      if (selectionSnapshot?.selectedText) onAiRewrite?.(selectionSnapshot.selectedText);
+    }}
+  />
+{/if}
 
 <style>
+  .editor-wrapper {
+    position: relative;
+    flex: 1;
+    display: flex;
+    overflow: hidden;
+    min-height: 0;
+  }
+
   .editor-pane {
     flex: 1;
     overflow: hidden;
@@ -201,6 +488,33 @@
     flex-direction: column;
     background: var(--color-editor-bg, #fff);
     min-height: 0;
+  }
+
+  .minimap {
+    width: 64px;
+    flex-shrink: 0;
+    border-left: 1px solid var(--color-border-subtle);
+    background: var(--color-editor-bg);
+    padding: 8px 6px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .mm-line {
+    height: 2px;
+    border: none;
+    padding: 0;
+    background: color-mix(in srgb, var(--color-muted) 45%, transparent);
+    border-radius: 1px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .mm-line.heading {
+    height: 3px;
+    background: var(--color-accent);
   }
 
   .editor-pane :global(.cm-editor) { height: 100%; outline: none; }

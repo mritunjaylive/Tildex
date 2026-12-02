@@ -1,11 +1,15 @@
 # Dependencies
 node_modules/
+**/node_modules/
 
 # Build outputs
 dist/
+**/dist/
 build/
 .vite/
 .svelte-kit/
+release-assets/
+*.tsbuildinfo
 
 # Rust / Tauri
 target/
@@ -15,6 +19,8 @@ target/
 *.exe
 *.msi
 *.nsis
+*.wixobj
+*.wixpdb
 *.dll
 *.lib
 *.exp

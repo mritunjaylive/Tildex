@@ -1,4 +1,4 @@
-import { EditorView, keymap, lineNumbers as lineNumbersExt, highlightActiveLine as highlightActiveLineExt } from "@codemirror/view";
+import { EditorView, keymap, lineNumbers as lineNumbersExt, highlightActiveLine as highlightActiveLineExt, rectangularSelection, crosshairCursor } from "@codemirror/view";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { search, searchKeymap, highlightSelectionMatches } from "@codemirror/search";
@@ -7,15 +7,35 @@ import { languages } from "@codemirror/language-data";
 import { bracketMatching, indentOnInput, indentUnit, syntaxHighlighting, HighlightStyle } from "@codemirror/language";
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { tags as t } from "@lezer/highlight";
-import type { EditorColorScheme } from "../stores/settings";
+import { vim } from "@replit/codemirror-vim";
+import type { EditorColorScheme, KeymapMode, FocusScope } from "../stores/settings";
 
 import { markdownKeymapExtension } from "./keymaps";
 import { listContinuationKeymap } from "./lists";
+import { slashCommandSource } from "./slashCommands";
+import { wikiAndTagCompletionSource } from "./wikiLinks";
+import { extraMarkdownCompletionSource } from "./completions";
+import { typewriterExtension, focusModeExtension } from "./focusTypewriter";
+import { emacsExtension } from "./emacs";
+import { livePreviewExtension } from "./livePreview";
+import { grammarHintExtension } from "./grammarLint";
+import { joinLinesCmd } from "./lineOps";
+
+export interface SelectionSnapshot {
+  line: number;
+  col: number;
+  selLen: number;
+  selWords: number;
+  lineCount: number;
+  selectedText: string;
+  coords: { left: number; top: number } | null;
+}
 
 export interface EditorOptions {
   content: string;
   onChange: (content: string) => void;
-  onSelectionChange?: (line: number, col: number, selLen: number, lineCount: number) => void;
+  onSelectionChange?: (line: number, col: number, selLen: number, lineCount: number, snapshot?: SelectionSnapshot) => void;
+  onImagePaste?: (ext: string, bytes: number[]) => void;
   wordWrap: boolean;
   lineNumbers: boolean;
   fontSize: number;
@@ -24,8 +44,15 @@ export interface EditorOptions {
   fontLigatures?: boolean;
   tabSize?: number;
   highlightActiveLine?: boolean;
+  typewriterMode?: boolean;
+  focusMode?: boolean;
+  focusScope?: FocusScope;
+  livePreview?: boolean;
+  spellCheck?: boolean;
   editorColorScheme?: EditorColorScheme;
   isDark?: boolean;
+  isPlainText?: boolean;
+  keymapMode?: KeymapMode;
   vimMode?: boolean;
 }
 
@@ -36,6 +63,13 @@ const themeCompartment = new Compartment();
 const highlightCompartment = new Compartment();
 const activeLineCompartment = new Compartment();
 const tabSizeCompartment = new Compartment();
+const typewriterCompartment = new Compartment();
+const focusModeCompartment = new Compartment();
+const livePreviewCompartment = new Compartment();
+const grammarCompartment = new Compartment();
+const spellCheckCompartment = new Compartment();
+const keymapModeCompartment = new Compartment();
+const languageCompartment = new Compartment();
 
 interface PaletteTokens {
   h1: string;
@@ -338,6 +372,13 @@ function makeTabExtensions(tabSize: number): Extension[] {
   return [EditorState.tabSize.of(size), indentUnit.of(" ".repeat(size))];
 }
 
+function keymapModeExt(mode?: KeymapMode, legacyVim?: boolean): Extension {
+  const effective = mode ?? (legacyVim ? "vim" : "default");
+  if (effective === "vim") return vim();
+  if (effective === "emacs") return emacsExtension();
+  return [];
+}
+
 export function createEditor(
   container: HTMLElement,
   options: EditorOptions
@@ -347,25 +388,99 @@ export function createEditor(
       options.onChange(update.state.doc.toString());
     }
     if ((update.docChanged || update.selectionSet) && options.onSelectionChange) {
-      const pos = update.state.selection.main.head;
+      const main = update.state.selection.main;
+      const pos = main.head;
       const line = update.state.doc.lineAt(pos);
       const col = pos - line.from + 1;
-      const selLen = update.state.selection.main.to - update.state.selection.main.from;
-      options.onSelectionChange(line.number, col, selLen, update.state.doc.lines);
+      const selLen = main.to - main.from;
+      const selectedText = selLen > 0 ? update.state.sliceDoc(main.from, Math.min(main.to, main.from + 20000)) : "";
+      const selWords = selectedText.trim() ? selectedText.trim().split(/\s+/).length : 0;
+      const c = selLen > 0 ? update.view.coordsAtPos(main.from) : null;
+      options.onSelectionChange(line.number, col, selLen, update.state.doc.lines, {
+        line: line.number,
+        col,
+        selLen,
+        selWords,
+        lineCount: update.state.doc.lines,
+        selectedText,
+        coords: c ? { left: c.left, top: c.top } : null,
+      });
     }
   });
 
+  const pasteHandler = EditorView.domEventHandlers({
+    paste(event, view) {
+      const clipboard = event.clipboardData;
+      if (!clipboard) return false;
+
+      // 1. Image paste from clipboard
+      if (options.onImagePaste) {
+        for (const item of Array.from(clipboard.items)) {
+          if (item.type.startsWith("image/")) {
+            const file = item.getAsFile();
+            if (!file) continue;
+            event.preventDefault();
+            const ext = item.type.split("/")[1]?.replace("+xml", "") || "png";
+            file.arrayBuffer().then((buf) => {
+              options.onImagePaste?.(ext, Array.from(new Uint8Array(buf)));
+            });
+            return true;
+          }
+        }
+      }
+
+      // 2. Paste URL over selected text -> [selected](url)
+      const range = view.state.selection.main;
+      if (!range.empty) {
+        const pasted = clipboard.getData("text/plain")?.trim() ?? "";
+        if (/^https?:\/\/\S+$/i.test(pasted)) {
+          const selected = view.state.sliceDoc(range.from, range.to);
+          if (!selected.startsWith("[") || !selected.includes("](")) {
+            event.preventDefault();
+            const insert = `[${selected}](${pasted})`;
+            view.dispatch({
+              changes: { from: range.from, to: range.to, insert },
+              selection: { anchor: range.from, head: range.from + insert.length },
+              scrollIntoView: true,
+            });
+            return true;
+          }
+        }
+      }
+
+      return false;
+    },
+  });
+
   const extensions: Extension[] = [
+    keymapModeCompartment.of(keymapModeExt(options.keymapMode, options.vimMode)),
     history(),
-    markdown({ base: markdownLanguage, codeLanguages: languages }),
+    rectangularSelection(),
+    crosshairCursor(),
+    languageCompartment.of(
+      options.isPlainText ? [] : markdown({ base: markdownLanguage, codeLanguages: languages })
+    ),
     highlightCompartment.of(
       syntaxHighlighting(buildHighlightStyle(options.editorColorScheme ?? "vivid", !!options.isDark))
     ),
     closeBrackets(),
+    markdownLanguage.data.of({ autocomplete: slashCommandSource }),
+    markdownLanguage.data.of({ autocomplete: wikiAndTagCompletionSource }),
+    markdownLanguage.data.of({ autocomplete: extraMarkdownCompletionSource }),
     autocompletion(),
     bracketMatching(),
     indentOnInput(),
     activeLineCompartment.of(options.highlightActiveLine !== false ? highlightActiveLineExt() : []),
+    typewriterCompartment.of(typewriterExtension(!!options.typewriterMode)),
+    focusModeCompartment.of(focusModeExtension(!!options.focusMode, options.focusScope ?? "paragraph")),
+    livePreviewCompartment.of(livePreviewExtension(!options.isPlainText && !!options.livePreview)),
+    grammarCompartment.of(grammarHintExtension(options.spellCheck !== false)),
+    spellCheckCompartment.of(
+      EditorView.contentAttributes.of({
+        spellcheck: options.spellCheck !== false ? "true" : "false",
+        autocorrect: options.spellCheck !== false ? "on" : "off",
+      })
+    ),
     highlightSelectionMatches(),
     search({ top: true }),
     keymap.of([
@@ -374,11 +489,13 @@ export function createEditor(
       ...searchKeymap,
       ...historyKeymap,
       ...completionKeymap,
-      indentWithTab,
       ...listContinuationKeymap,
+      indentWithTab,
+      { key: "Ctrl-j", run: joinLinesCmd },
       ...markdownKeymapExtension,
     ]),
     updateListener,
+    pasteHandler,
     themeCompartment.of(makeTheme(options)),
     wordWrapCompartment.of(options.wordWrap ? EditorView.lineWrapping : []),
     lineNumbersCompartment.of(options.lineNumbers ? lineNumbersExt() : []),
@@ -401,15 +518,37 @@ export function reconfigureEditor(
     fontLigatures?: boolean;
     tabSize?: number;
     highlightActiveLine?: boolean;
+    typewriterMode?: boolean;
+    focusMode?: boolean;
+    focusScope?: FocusScope;
+    livePreview?: boolean;
+    spellCheck?: boolean;
+    keymapMode?: KeymapMode;
+    vimMode?: boolean;
     editorColorScheme?: EditorColorScheme;
     isDark?: boolean;
+    isPlainText?: boolean;
   }
 ) {
   view.dispatch({
     effects: [
+      languageCompartment.reconfigure(
+        options.isPlainText ? [] : markdown({ base: markdownLanguage, codeLanguages: languages })
+      ),
+      keymapModeCompartment.reconfigure(keymapModeExt(options.keymapMode, options.vimMode)),
       wordWrapCompartment.reconfigure(options.wordWrap ? EditorView.lineWrapping : []),
       lineNumbersCompartment.reconfigure(options.lineNumbers ? lineNumbersExt() : []),
       activeLineCompartment.reconfigure(options.highlightActiveLine !== false ? highlightActiveLineExt() : []),
+      typewriterCompartment.reconfigure(typewriterExtension(!!options.typewriterMode)),
+      focusModeCompartment.reconfigure(focusModeExtension(!!options.focusMode, options.focusScope ?? "paragraph")),
+      livePreviewCompartment.reconfigure(livePreviewExtension(!options.isPlainText && !!options.livePreview)),
+      grammarCompartment.reconfigure(grammarHintExtension(options.spellCheck !== false)),
+      spellCheckCompartment.reconfigure(
+        EditorView.contentAttributes.of({
+          spellcheck: options.spellCheck !== false ? "true" : "false",
+          autocorrect: options.spellCheck !== false ? "on" : "off",
+        })
+      ),
       tabSizeCompartment.reconfigure(makeTabExtensions(options.tabSize ?? 2)),
       themeCompartment.reconfigure(makeTheme(options)),
       highlightCompartment.reconfigure(

@@ -33,13 +33,53 @@
     }
   });
 
-  const filtered = $derived(
-    query.trim() === ""
-      ? files.slice(0, 50)
-      : files
-          .filter(f => f.relativePath.toLowerCase().includes(query.toLowerCase()))
-          .slice(0, 50)
-  );
+  function fuzzyMatch(q: string, target: string): { score: number; indices: number[] } | null {
+    const lq = q.toLowerCase();
+    const lt = target.toLowerCase();
+    let qi = 0;
+    let score = 0;
+    let prevMatch = -2;
+    const indices: number[] = [];
+
+    for (let ti = 0; ti < lt.length && qi < lq.length; ti++) {
+      if (lt[ti] === lq[qi]) {
+        indices.push(ti);
+        score += 1;
+        if (ti === prevMatch + 1) score += 4; // consecutive bonus
+        if (ti === 0 || lt[ti - 1] === "/" || lt[ti - 1] === "\\" || lt[ti - 1] === "-" || lt[ti - 1] === "_" || lt[ti - 1] === " ") {
+          score += 5; // boundary bonus
+        }
+        prevMatch = ti;
+        qi++;
+      }
+    }
+
+    if (qi < lq.length) return null;
+    // Prefer shorter paths when scores tie
+    score -= target.length * 0.02;
+    return { score, indices };
+  }
+
+  const filtered = $derived.by(() => {
+    const q = query.trim();
+    if (!q) return files.slice(0, 50).map((file) => ({ file, nameIndices: [] as number[], pathIndices: [] as number[] }));
+
+    const matches: { file: FileEntry; score: number; nameIndices: number[]; pathIndices: number[] }[] = [];
+    for (const file of files) {
+      const nameHit = fuzzyMatch(q, file.name);
+      const pathHit = fuzzyMatch(q, file.relativePath);
+      if (!nameHit && !pathHit) continue;
+      const score = Math.max(nameHit ? nameHit.score + 12 : -Infinity, pathHit ? pathHit.score : -Infinity);
+      matches.push({
+        file,
+        score,
+        nameIndices: nameHit?.indices ?? [],
+        pathIndices: pathHit?.indices ?? [],
+      });
+    }
+    matches.sort((a, b) => b.score - a.score);
+    return matches.slice(0, 50);
+  });
 
   $effect(() => {
     const _len = filtered.length;
@@ -52,7 +92,7 @@
     if (e.key === "ArrowUp") { e.preventDefault(); selectedIdx = Math.max(selectedIdx - 1, 0); return; }
     if (e.key === "Enter") {
       const item = filtered[selectedIdx];
-      if (item) onselect?.({ path: item.path });
+      if (item) onselect?.({ path: item.file.path });
     }
   }
 
@@ -65,15 +105,25 @@
       .replace(/'/g, "&#39;");
   }
 
-  function highlight(text: string, q: string): string {
-    if (!q.trim()) return escapeHtml(text);
-    const idx = text.toLowerCase().indexOf(q.toLowerCase());
-    if (idx < 0) return escapeHtml(text);
-    return (
-      escapeHtml(text.slice(0, idx)) +
-      `<mark>${escapeHtml(text.slice(idx, idx + q.length))}</mark>` +
-      escapeHtml(text.slice(idx + q.length))
-    );
+  function highlightIndices(text: string, indices: number[]): string {
+    if (indices.length === 0) return escapeHtml(text);
+    const set = new Set(indices);
+    let out = "";
+    let i = 0;
+    while (i < text.length) {
+      if (set.has(i)) {
+        let j = i;
+        while (j < text.length && set.has(j)) j++;
+        out += `<mark>${escapeHtml(text.slice(i, j))}</mark>`;
+        i = j;
+      } else {
+        let j = i;
+        while (j < text.length && !set.has(j)) j++;
+        out += escapeHtml(text.slice(i, j));
+        i = j;
+      }
+    }
+    return out;
   }
 </script>
 
@@ -85,20 +135,22 @@
       bind:this={inputEl}
       bind:value={query}
       type="text"
-      placeholder="Type to search files…"
+      placeholder="Fuzzy search files in workspace…"
       aria-label="File search"
       onkeydown={handleKeydown}
     />
     <ul role="listbox" aria-label="Files">
-      {#each filtered as file, i (file.path)}
+      {#each filtered as item, i (item.file.path)}
         <li
           role="option"
+          tabindex="-1"
           aria-selected={i === selectedIdx}
           class:selected={i === selectedIdx}
-          onclick={() => onselect?.({ path: file.path })}
+          onclick={() => onselect?.({ path: item.file.path })}
+          onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") onselect?.({ path: item.file.path }); }}
         >
-          <span class="file-name">{@html highlight(file.name, query)}</span>
-          <span class="file-path">{@html highlight(file.relativePath, query)}</span>
+          <span class="file-name">{@html highlightIndices(item.file.name, item.nameIndices)}</span>
+          <span class="file-path">{@html highlightIndices(item.file.relativePath, item.pathIndices)}</span>
         </li>
       {/each}
       {#if filtered.length === 0}
@@ -112,7 +164,7 @@
   .quick-open-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.45);
+    background: rgba(0, 0, 0, 0.55);
     backdrop-filter: blur(3px);
     z-index: 200;
   }
@@ -129,7 +181,7 @@
     border-radius: 10px;
     width: 520px;
     max-width: 94vw;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
     overflow: hidden;
   }
 
@@ -185,7 +237,7 @@
     background: var(--color-mark-bg);
     color: var(--color-mark-text);
     border-radius: 2px;
-    padding: 0 2px;
+    padding: 0 1px;
   }
 
   .no-results {

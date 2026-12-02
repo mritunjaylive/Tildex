@@ -6,6 +6,7 @@ export interface DirEntry {
   path: string;
   is_dir: boolean;
   is_markdown: boolean;
+  is_text?: boolean;
 }
 
 export interface WorkspaceState {

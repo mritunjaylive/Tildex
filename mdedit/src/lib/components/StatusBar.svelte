@@ -6,8 +6,14 @@
     charCount?: number;
     lineCount?: number;
     selectionCount?: number;
+    selectionWords?: number;
+    docWordGoal?: number;
+    pomoDisplay?: string | null;
     saveStatus?: "saved" | "unsaved" | "saving";
     filePath?: string | null;
+    isPlainText?: boolean;
+    onOpenStats?: () => void;
+    onSwitchToEdit?: () => void;
   }
 
   let {
@@ -17,8 +23,14 @@
     charCount = 0,
     lineCount = 0,
     selectionCount = 0,
+    selectionWords = 0,
+    docWordGoal = 1000,
+    pomoDisplay = null,
     saveStatus = "saved",
     filePath = null,
+    isPlainText = false,
+    onOpenStats,
+    onSwitchToEdit,
   }: Props = $props();
 
   const readingTime = $derived(Math.max(1, Math.round(wordCount / 200)));
@@ -54,12 +66,21 @@
 
   {#if selectionCount > 0}
     <span class="status-item" title="Selection">
-      {selectionCount} selected
+      {selectionWords} words ({selectionCount} chars) selected
     </span>
     <span class="status-sep">·</span>
   {/if}
 
-  <span class="status-item" title="Word count">{wordCount} words</span>
+  {#if pomoDisplay}
+    <button type="button" class="status-btn" title="Pomodoro timer" onclick={() => onOpenStats?.()}>
+      ⏱ {pomoDisplay}
+    </button>
+    <span class="status-sep">·</span>
+  {/if}
+
+  <button type="button" class="status-btn" title="Writing Goals & Readability" onclick={() => onOpenStats?.()}>
+    {wordCount}/{docWordGoal} words
+  </button>
   <span class="status-sep">·</span>
   <span class="status-item" title="Character count">{charCount} chars</span>
   <span class="status-sep">·</span>
@@ -70,6 +91,15 @@
   <span class="status-item" title="Cursor position">
     Ln {line}, Col {col}
   </span>
+  <span class="status-sep">·</span>
+  <button
+    type="button"
+    class="status-btn"
+    title={isPlainText ? "Plain Text (.txt) detected — click to edit" : "Markdown document"}
+    onclick={() => onSwitchToEdit?.()}
+  >
+    {isPlainText ? "Plain Text (.txt)" : "Markdown"}
+  </button>
 </footer>
 
 <style>
@@ -90,6 +120,22 @@
 
   .status-item {
     white-space: nowrap;
+  }
+
+  .status-btn {
+    border: none;
+    background: transparent;
+    color: inherit;
+    padding: 0 3px;
+    font-size: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+    border-radius: 3px;
+  }
+
+  .status-btn:hover {
+    background: var(--color-hover);
+    color: var(--color-text);
   }
 
   .status-pill {

@@ -8,18 +8,24 @@
     UiDensity,
     PreviewWidth,
     EditorColorScheme,
+    KeymapMode,
+    FocusScope,
   } from "../stores/settings";
 
   interface Props {
     visible?: boolean;
     onclose?: () => void;
+    onopenAbout?: () => void;
   }
 
-  let { visible = false, onclose }: Props = $props();
+  let { visible = false, onclose, onopenAbout }: Props = $props();
 
   let contextMenuEnabled = $state(false);
   let contextMenuBusy = $state(false);
   let contextMenuError = $state("");
+  let newSnippetTrigger = $state("");
+  let newSnippetExpansion = $state("");
+  let newDictWord = $state("");
 
   $effect(() => {
     if (visible) {
@@ -103,6 +109,8 @@
             <option value="system">System</option>
             <option value="light">Light</option>
             <option value="dark">Dark (True Black)</option>
+            <option value="sepia">Sepia Paper</option>
+            <option value="high-contrast">High Contrast</option>
           </select>
         </label>
 
@@ -153,6 +161,56 @@
         </label>
 
         <label class="setting-row">
+          <span class="setting-label">UI zoom (%)</span>
+          <input
+            type="number"
+            min="75" max="200" step="5"
+            value={$settings.uiZoom}
+            onchange={(e) => settings.update(s => ({ ...s, uiZoom: Math.max(75, Math.min(200, parseInt((e.target as HTMLInputElement).value, 10) || 100)) }))}
+          />
+        </label>
+
+        <label class="setting-row">
+          <span class="setting-label">Frosted-glass sidebar</span>
+          <input
+            type="checkbox"
+            class="toggle"
+            checked={$settings.frostedSidebar}
+            onchange={(e) => settings.update(s => ({ ...s, frostedSidebar: (e.target as HTMLInputElement).checked }))}
+          />
+        </label>
+
+        <label class="setting-row">
+          <span class="setting-label">Reduced motion</span>
+          <input
+            type="checkbox"
+            class="toggle"
+            checked={$settings.reducedMotion}
+            onchange={(e) => settings.update(s => ({ ...s, reducedMotion: (e.target as HTMLInputElement).checked }))}
+          />
+        </label>
+
+        <label class="setting-row">
+          <span class="setting-label">Show breadcrumb bar</span>
+          <input
+            type="checkbox"
+            class="toggle"
+            checked={$settings.showBreadcrumbs}
+            onchange={(e) => settings.update(s => ({ ...s, showBreadcrumbs: (e.target as HTMLInputElement).checked }))}
+          />
+        </label>
+
+        <label class="setting-row">
+          <span class="setting-label">Show editor minimap</span>
+          <input
+            type="checkbox"
+            class="toggle"
+            checked={$settings.showMinimap}
+            onchange={(e) => settings.update(s => ({ ...s, showMinimap: (e.target as HTMLInputElement).checked }))}
+          />
+        </label>
+
+        <label class="setting-row">
           <span class="setting-label">Preview style</span>
           <select
             value={$settings.previewStyle}
@@ -160,7 +218,21 @@
           >
             <option value="github">GitHub</option>
             <option value="serif">Serif article</option>
+            <option value="academic">Academic</option>
+            <option value="notion">Notion-like</option>
+            <option value="newspaper">Newspaper (2-column)</option>
+            <option value="minimal">Minimal</option>
           </select>
+        </label>
+
+        <label class="setting-row">
+          <span class="setting-label">Show names below ribbon icons <small>(MS Word style)</small></span>
+          <input
+            type="checkbox"
+            class="toggle"
+            checked={$settings.ribbonLabels}
+            onchange={(e) => settings.update(s => ({ ...s, ribbonLabels: (e.target as HTMLInputElement).checked }))}
+          />
         </label>
 
         <label class="setting-row">
@@ -300,14 +372,152 @@
           />
         </label>
 
-        <label class="setting-row disabled" title="Vim mode requires the @replit/codemirror-vim extension (not bundled)">
-          <span class="setting-label">Vim keybindings <small>(not bundled)</small></span>
+        <label class="setting-row">
+          <span class="setting-label">Typewriter scrolling <small>(keep cursor centered)</small></span>
           <input
             type="checkbox"
             class="toggle"
-            checked={false}
-            disabled
+            checked={$settings.typewriterMode}
+            onchange={(e) => settings.update(s => ({ ...s, typewriterMode: (e.target as HTMLInputElement).checked }))}
           />
+        </label>
+
+        <label class="setting-row">
+          <span class="setting-label">Scroll synchronization <small>(sync editor &amp; preview scrolling)</small></span>
+          <input
+            type="checkbox"
+            class="toggle"
+            checked={$settings.scrollSync}
+            onchange={(e) => settings.update(s => ({ ...s, scrollSync: (e.target as HTMLInputElement).checked }))}
+          />
+        </label>
+
+        <label class="setting-row">
+          <span class="setting-label">Focus mode <small>(dim inactive text)</small></span>
+          <input
+            type="checkbox"
+            class="toggle"
+            checked={$settings.focusMode}
+            onchange={(e) => settings.update(s => ({ ...s, focusMode: (e.target as HTMLInputElement).checked }))}
+          />
+        </label>
+
+        <label class="setting-row">
+          <span class="setting-label">Focus dimming scope</span>
+          <select
+            value={$settings.focusScope}
+            onchange={(e) => settings.update(s => ({ ...s, focusScope: (e.target as HTMLSelectElement).value as FocusScope }))}
+          >
+            <option value="paragraph">Paragraph</option>
+            <option value="sentence">Sentence</option>
+          </select>
+        </label>
+
+        <label class="setting-row">
+          <span class="setting-label">Live Preview (WYSIWYG-lite) <small>(hide marks off active line)</small></span>
+          <input
+            type="checkbox"
+            class="toggle"
+            checked={$settings.livePreview}
+            onchange={(e) => settings.update(s => ({ ...s, livePreview: (e.target as HTMLInputElement).checked }))}
+          />
+        </label>
+
+        <label class="setting-row">
+          <span class="setting-label">Spell check & grammar hints</span>
+          <input
+            type="checkbox"
+            class="toggle"
+            checked={$settings.spellCheck}
+            onchange={(e) => settings.update(s => ({ ...s, spellCheck: (e.target as HTMLInputElement).checked }))}
+          />
+        </label>
+
+        <label class="setting-row">
+          <span class="setting-label">Keybinding mode</span>
+          <select
+            value={$settings.keymapMode}
+            onchange={(e) => settings.update(s => ({ ...s, keymapMode: (e.target as HTMLSelectElement).value as KeymapMode }))}
+          >
+            <option value="default">Default (Standard)</option>
+            <option value="vim">Vim</option>
+            <option value="emacs">Emacs</option>
+          </select>
+        </label>
+      </section>
+
+      <!-- Snippets & Dictionary -->
+      <section>
+        <h3>Snippets & Custom Dictionary</h3>
+        <div class="inline-add">
+          <input type="text" placeholder="Trigger (e.g. ;sig)" bind:value={newSnippetTrigger} />
+          <input type="text" placeholder="Expansion text" bind:value={newSnippetExpansion} />
+          <button type="button" class="mini-add" onclick={() => {
+            if (!newSnippetTrigger.trim()) return;
+            settings.update(s => ({ ...s, snippets: [...s.snippets, { trigger: newSnippetTrigger.trim(), expansion: newSnippetExpansion }] }));
+            newSnippetTrigger = "";
+            newSnippetExpansion = "";
+          }}>Add</button>
+        </div>
+        {#each $settings.snippets as snip, idx (`${snip.trigger}:${idx}`)}
+          <div class="chip-row">
+            <span><code>{snip.trigger}</code> → {snip.expansion.slice(0, 36)}</span>
+            <button type="button" onclick={() => settings.update(s => ({ ...s, snippets: s.snippets.filter((_, i) => i !== idx) }))}>×</button>
+          </div>
+        {/each}
+
+        <div class="inline-add" style="margin-top: 10px;">
+          <input type="text" placeholder="Add dictionary word…" bind:value={newDictWord} />
+          <button type="button" class="mini-add" onclick={() => {
+            if (!newDictWord.trim()) return;
+            settings.update(s => ({ ...s, customDictionary: Array.from(new Set([...s.customDictionary, newDictWord.trim()])) }));
+            newDictWord = "";
+          }}>Add Word</button>
+        </div>
+      </section>
+
+      <!-- Custom Shortcuts -->
+      <section>
+        <h3>Custom Shortcuts (e.g. Ctrl+Alt+K)</h3>
+        {#each [["newTab", "New Tab (Ctrl+T)"], ["save", "Save (Ctrl+S)"], ["quickOpen", "Quick Open (Ctrl+P)"], ["palette", "Command Palette (Ctrl+Shift+P)"], ["presentation", "Presentation Mode"]] as [key, label] (key)}
+          <label class="setting-row">
+            <span class="setting-label">{label}</span>
+            <input
+              type="text"
+              placeholder="Default"
+              value={$settings.customShortcuts[key] ?? ""}
+              onchange={(e) => {
+                const v = (e.target as HTMLInputElement).value.trim();
+                settings.update(s => {
+                  const next = { ...s.customShortcuts };
+                  if (v) next[key] = v;
+                  else delete next[key];
+                  return { ...s, customShortcuts: next };
+                });
+              }}
+            />
+          </label>
+        {/each}
+      </section>
+
+      <!-- AI Assistant & Cloud Sync Folder -->
+      <section>
+        <h3>AI Assistant & Cloud Sync</h3>
+        <label class="setting-row">
+          <span class="setting-label">AI API Base URL</span>
+          <input type="text" value={$settings.aiBaseUrl} onchange={(e) => settings.update(s => ({ ...s, aiBaseUrl: (e.target as HTMLInputElement).value }))} />
+        </label>
+        <label class="setting-row">
+          <span class="setting-label">AI Model</span>
+          <input type="text" value={$settings.aiModel} onchange={(e) => settings.update(s => ({ ...s, aiModel: (e.target as HTMLInputElement).value }))} />
+        </label>
+        <label class="setting-row">
+          <span class="setting-label">AI API Key <small>(optional for local Ollama)</small></span>
+          <input type="password" value={$settings.aiApiKey} placeholder="sk-…" onchange={(e) => settings.update(s => ({ ...s, aiApiKey: (e.target as HTMLInputElement).value }))} />
+        </label>
+        <label class="setting-row">
+          <span class="setting-label">Sync mirror folder <small>(OneDrive/Dropbox/Drive)</small></span>
+          <input type="text" value={$settings.cloudSyncFolder} placeholder="Optional backup folder path…" onchange={(e) => settings.update(s => ({ ...s, cloudSyncFolder: (e.target as HTMLInputElement).value }))} />
         </label>
       </section>
 
@@ -341,6 +551,25 @@
         </label>
         {#if contextMenuError}
           <p class="setting-error">{contextMenuError}</p>
+        {/if}
+      </section>
+
+      <section class="about-settings-card">
+        <h3>About Tildex</h3>
+        <div class="about-mini">
+          <div><strong>Tildex v1.0.0</strong> — Local-First Markdown Studio</div>
+          <div class="about-credit">Made with ❤️ by <strong>Mritunjay Pandey</strong></div>
+          <div class="about-contact">Contact: <a href="mailto:mritunjay@mritunjaylive.in">mritunjay@mritunjaylive.in</a></div>
+        </div>
+        {#if onopenAbout}
+          <button
+            type="button"
+            class="reset-btn"
+            style="margin-top: 8px;"
+            onclick={() => { onclose?.(); onopenAbout?.(); }}
+          >
+            Open Full About Dialog…
+          </button>
         {/if}
       </section>
     </div>
@@ -457,10 +686,6 @@
     color: var(--color-text);
   }
 
-  .setting-row.disabled {
-    opacity: 0.5;
-  }
-
   .setting-row small {
     color: var(--color-muted);
     font-size: 11px;
@@ -470,6 +695,23 @@
     margin: 4px 0 0;
     font-size: 12px;
     color: var(--color-danger);
+  }
+
+  .inline-add { display: flex; gap: 6px; margin-bottom: 6px; }
+  .inline-add input {
+    flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--color-border);
+    border-radius: 5px; background: var(--color-input-bg); color: var(--color-text); font-size: 12px;
+  }
+  .mini-add {
+    padding: 4px 10px; border: 1px solid var(--color-border); border-radius: 5px;
+    background: var(--color-surface-elevated); color: var(--color-text); font-size: 12px; cursor: pointer;
+  }
+  .chip-row {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 3px 8px; border-radius: 5px; font-size: 11.5px; color: var(--color-text-secondary);
+  }
+  .chip-row button {
+    border: none; background: transparent; color: var(--color-muted); cursor: pointer; font-size: 14px;
   }
 
   .setting-row input[type="text"],
@@ -624,5 +866,30 @@
 
   .done-btn:hover {
     opacity: 0.9;
+  }
+
+  .about-mini {
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    line-height: 1.6;
+    color: var(--color-text-secondary);
+  }
+
+  .about-credit {
+    color: var(--color-text);
+    margin-top: 2px;
+  }
+
+  .about-contact a {
+    color: var(--color-accent);
+    text-decoration: none;
+    font-family: var(--font-mono);
+  }
+
+  .about-contact a:hover {
+    text-decoration: underline;
   }
 </style>

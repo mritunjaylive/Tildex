@@ -9,9 +9,11 @@
     content?: string;
     cursorLine?: number;
     onjump?: (detail: { line: number }) => void;
+    onreorderSection?: (detail: { fromIndex: number; toIndex: number }) => void;
   }
 
-  let { content = "", cursorLine = 1, onjump }: Props = $props();
+  let { content = "", cursorLine = 1, onjump, onreorderSection }: Props = $props();
+  let draggedIdx = $state<number | null>(null);
 
   const headings = $derived(parseHeadings(content));
 
@@ -51,11 +53,23 @@
   {:else}
     <ul class="outline-list">
       {#each headings as h, i (h.lineNumber)}
-        <li style="padding-left: {(h.level - 1) * 12 + 8}px">
+        <li
+          style="padding-left: {(h.level - 1) * 12 + 8}px"
+          draggable={true}
+          ondragstart={() => { draggedIdx = i; }}
+          ondragover={(e) => { e.preventDefault(); }}
+          ondrop={(e) => {
+            e.preventDefault();
+            if (draggedIdx !== null && draggedIdx !== i) {
+              onreorderSection?.({ fromIndex: draggedIdx, toIndex: i });
+            }
+            draggedIdx = null;
+          }}
+        >
           <button
             class:active={i === activeIdx}
             onclick={() => onjump?.({ line: h.lineNumber })}
-            title="Go to line {h.lineNumber}"
+            title="Go to line {h.lineNumber} (drag to reorder section)"
           >
             {h.text}
           </button>

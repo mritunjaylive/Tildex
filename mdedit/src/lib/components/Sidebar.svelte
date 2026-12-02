@@ -1,5 +1,6 @@
 <script lang="ts">
   import { workspace, type DirEntry } from "../stores/workspace";
+  import { settings } from "../stores/settings";
 
   interface Props {
     folderPath?: string | null;
@@ -7,8 +8,18 @@
     loading?: boolean;
     activeFilePath?: string | null;
     recentFiles?: string[];
+    width?: number;
     onopenFile?: (detail: { path: string }) => void;
     onopenFolder?: () => void;
+    onswitchWorkspace?: (path: string) => void;
+    onopenTemplates?: () => void;
+    onopenTrash?: () => void;
+    oncreateFile?: (detail: { parentDir: string; name: string }) => Promise<void> | void;
+    oncreateFolder?: (detail: { parentDir: string; name: string }) => Promise<void> | void;
+    onrenameEntry?: (detail: { oldPath: string; newName: string; isDir: boolean }) => Promise<void> | void;
+    onmoveEntry?: (detail: { sourcePath: string; targetDir: string }) => Promise<void> | void;
+    ondeleteEntry?: (detail: { path: string; name: string; isDir: boolean }) => Promise<void> | void;
+    onrefresh?: () => Promise<void> | void;
   }
 
   let {
@@ -17,18 +28,72 @@
     loading = false,
     activeFilePath = null,
     recentFiles = [],
+    width = 240,
     onopenFile,
     onopenFolder,
+    onswitchWorkspace,
+    onopenTemplates,
+    onopenTrash,
+    oncreateFile,
+    oncreateFolder,
+    onrenameEntry,
+    onmoveEntry,
+    ondeleteEntry,
+    onrefresh,
   }: Props = $props();
+
+  const LABEL_COLORS = ["#ef4444", "#f59e0b", "#10b981", "#3b82f6", "#a855f7", "#ec4899"];
+  let dragSourcePath = $state<string | null>(null);
+  let dragOverDir = $state<string | null>(null);
+
+  function togglePin(path: string) {
+    settings.update((s) => {
+      const exists = s.pinnedFiles.includes(path);
+      return {
+        ...s,
+        pinnedFiles: exists ? s.pinnedFiles.filter((p) => p !== path) : [path, ...s.pinnedFiles],
+      };
+    });
+  }
+
+  function setFileColor(path: string, color: string | null) {
+    settings.update((s) => {
+      const next = { ...s.fileColors };
+      if (color) next[path] = color;
+      else delete next[path];
+      return { ...s, fileColors: next };
+    });
+  }
 
   let expanded = $state(new Set<string>());
   let children = $state(new Map<string, DirEntry[]>());
+
+  // Inline create / rename state
+  let creating: { parentDir: string; kind: "file" | "folder" } | null = $state(null);
+  let createName = $state("");
+  let createInput: HTMLInputElement | undefined = $state();
+
+  let renaming: { path: string; isDir: boolean } | null = $state(null);
+  let renameValue = $state("");
+  let renameInput: HTMLInputElement | undefined = $state();
+
+  // Right-click context menu
+  let ctxMenu: { x: number; y: number; entry: DirEntry } | null = $state(null);
 
   $effect(() => {
     const _fp = folderPath;
     expanded = new Set();
     children = new Map();
   });
+
+  export async function reloadExpandedDirs() {
+    const nextChildren = new Map<string, DirEntry[]>();
+    for (const dirPath of expanded) {
+      const sub = await workspace.loadSubdir(dirPath);
+      nextChildren.set(dirPath, sub);
+    }
+    children = nextChildren;
+  }
 
   async function toggle(path: string) {
     const next = new Set(expanded);
@@ -45,70 +110,306 @@
     }
     expanded = next;
   }
+
+  async function startCreate(parentDir: string, kind: "file" | "folder") {
+    ctxMenu = null;
+    renaming = null;
+    if (folderPath && parentDir !== folderPath && !expanded.has(parentDir)) {
+      await toggle(parentDir);
+    }
+    creating = { parentDir, kind };
+    createName = kind === "file" ? "untitled.md" : "new-folder";
+    setTimeout(() => {
+      createInput?.focus();
+      createInput?.select();
+    }, 0);
+  }
+
+  async function submitCreate() {
+    if (!creating) return;
+    const name = createName.trim();
+    const { parentDir, kind } = creating;
+    creating = null;
+    if (!name) return;
+    if (kind === "file") {
+      await oncreateFile?.({ parentDir, name });
+    } else {
+      await oncreateFolder?.({ parentDir, name });
+    }
+    await reloadExpandedDirs();
+  }
+
+  function startRename(entry: DirEntry) {
+    ctxMenu = null;
+    creating = null;
+    renaming = { path: entry.path, isDir: entry.is_dir };
+    renameValue = entry.name;
+    setTimeout(() => {
+      renameInput?.focus();
+      renameInput?.select();
+    }, 0);
+  }
+
+  async function submitRename() {
+    if (!renaming) return;
+    const newName = renameValue.trim();
+    const { path, isDir } = renaming;
+    renaming = null;
+    if (!newName) return;
+    await onrenameEntry?.({ oldPath: path, newName, isDir });
+    await reloadExpandedDirs();
+  }
+
+  function openContextMenu(e: MouseEvent, entry: DirEntry) {
+    e.preventDefault();
+    e.stopPropagation();
+    ctxMenu = { x: e.clientX, y: e.clientY, entry };
+  }
+
+  function parentOf(p: string): string {
+    const idx = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
+    return idx >= 0 ? p.slice(0, idx) : folderPath ?? ".";
+  }
 </script>
 
-{#snippet treeList(items: DirEntry[], depth: number)}
+<svelte:window onclick={() => { ctxMenu = null; }} />
+
+{#snippet createRow(depth: number)}
+  {#if creating}
+    <div class="inline-edit-row" style="padding-left: {depth * 14 + 12}px">
+      <input
+        bind:this={createInput}
+        bind:value={createName}
+        type="text"
+        aria-label="New {creating.kind} name"
+        onkeydown={(e) => {
+          if (e.key === "Enter") submitCreate();
+          if (e.key === "Escape") creating = null;
+        }}
+        onblur={submitCreate}
+      />
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet treeList(items: DirEntry[], depth: number, parentDir: string)}
   <ul class="file-tree" class:nested={depth > 0} role={depth === 0 ? "tree" : "group"} aria-label={depth === 0 ? "File tree" : undefined}>
+    {#if creating && creating.parentDir === parentDir}
+      <li>{@render createRow(depth)}</li>
+    {/if}
     {#each items as entry (entry.path)}
       <li
         role="treeitem"
         aria-selected={!entry.is_dir && entry.path === activeFilePath}
         aria-expanded={entry.is_dir ? expanded.has(entry.path) : undefined}
       >
-        {#if entry.is_dir}
-          <button
-            class="tree-item dir"
-            style="padding-left: {depth * 14 + 10}px"
-            onclick={() => toggle(entry.path)}
-            aria-label="Toggle {entry.name}"
+        {#if renaming && renaming.path === entry.path}
+          <div class="inline-edit-row" style="padding-left: {depth * 14 + 12}px">
+            <input
+              bind:this={renameInput}
+              bind:value={renameValue}
+              type="text"
+              aria-label="Rename {entry.name}"
+              onkeydown={(e) => {
+                if (e.key === "Enter") submitRename();
+                if (e.key === "Escape") renaming = null;
+              }}
+              onblur={submitRename}
+            />
+          </div>
+        {:else if entry.is_dir}
+          <div
+            class="tree-row"
+            class:drag-target={dragOverDir === entry.path}
+            role="none"
+            draggable={true}
+            ondragstart={() => { dragSourcePath = entry.path; }}
+            ondragover={(e) => { e.preventDefault(); dragOverDir = entry.path; }}
+            ondragleave={() => { if (dragOverDir === entry.path) dragOverDir = null; }}
+            ondrop={async (e) => {
+              e.preventDefault();
+              dragOverDir = null;
+              if (dragSourcePath && dragSourcePath !== entry.path) {
+                await onmoveEntry?.({ sourcePath: dragSourcePath, targetDir: entry.path });
+              }
+              dragSourcePath = null;
+            }}
+            oncontextmenu={(e) => openContextMenu(e, entry)}
           >
-            <svg class="tree-chevron" class:open={expanded.has(entry.path)} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
-            <svg class="tree-svg folder" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
-            <span class="tree-name">{entry.name}</span>
-          </button>
+            <button
+              class="tree-item dir"
+              style="padding-left: {depth * 14 + 10}px"
+              onclick={() => toggle(entry.path)}
+              aria-label="Toggle {entry.name}"
+            >
+              <svg class="tree-chevron" class:open={expanded.has(entry.path)} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+              <svg class="tree-svg folder" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
+              <span class="tree-name">{entry.name}</span>
+              {#if $settings.fileColors[entry.path]}
+                <span class="color-dot" style="background: {$settings.fileColors[entry.path]}"></span>
+              {/if}
+            </button>
+            <div class="row-actions">
+              <button type="button" title="New file" aria-label="New file in {entry.name}" onclick={(e) => { e.stopPropagation(); startCreate(entry.path, "file"); }}>+</button>
+              <button type="button" title="Rename" aria-label="Rename {entry.name}" onclick={(e) => { e.stopPropagation(); startRename(entry); }}>✎</button>
+              <button type="button" title="Move to Trash" aria-label="Delete {entry.name}" onclick={(e) => { e.stopPropagation(); ondeleteEntry?.({ path: entry.path, name: entry.name, isDir: true }); }}>×</button>
+            </div>
+          </div>
           {#if expanded.has(entry.path) && children.has(entry.path)}
-            {@render treeList(children.get(entry.path) ?? [], depth + 1)}
+            {@render treeList(children.get(entry.path) ?? [], depth + 1, entry.path)}
           {/if}
         {:else}
-          <button
-            class="tree-item file"
-            class:markdown={entry.is_markdown}
-            class:active={entry.path === activeFilePath}
-            style="padding-left: {depth * 14 + 26}px"
-            onclick={() => onopenFile?.({ path: entry.path })}
-            aria-label="Open {entry.name}"
+          <div
+            class="tree-row"
+            role="none"
+            draggable={true}
+            ondragstart={() => { dragSourcePath = entry.path; }}
+            oncontextmenu={(e) => openContextMenu(e, entry)}
           >
-            <svg class="tree-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-            <span class="tree-name">{entry.name}</span>
-          </button>
+            <button
+              class="tree-item file"
+              class:markdown={entry.is_markdown}
+              class:textfile={entry.is_text || entry.name.toLowerCase().endsWith(".txt")}
+              class:active={entry.path === activeFilePath}
+              style="padding-left: {depth * 14 + 26}px"
+              onclick={() => onopenFile?.({ path: entry.path })}
+              aria-label="Open {entry.name}"
+            >
+              <svg class="tree-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              <span class="tree-name">{entry.name}</span>
+              {#if entry.is_text || entry.name.toLowerCase().endsWith(".txt")}
+                <span class="file-ext-badge" title="Plain Text (.txt)">TXT</span>
+              {/if}
+              {#if $settings.fileColors[entry.path]}
+                <span class="color-dot" style="background: {$settings.fileColors[entry.path]}"></span>
+              {/if}
+            </button>
+            <div class="row-actions">
+              <button type="button" title="Rename" aria-label="Rename {entry.name}" onclick={(e) => { e.stopPropagation(); startRename(entry); }}>✎</button>
+              <button type="button" title="Move to Trash" aria-label="Delete {entry.name}" onclick={(e) => { e.stopPropagation(); ondeleteEntry?.({ path: entry.path, name: entry.name, isDir: false }); }}>×</button>
+            </div>
+          </div>
         {/if}
       </li>
     {/each}
   </ul>
 {/snippet}
 
-<aside class="sidebar" aria-label="File explorer">
-  <div class="sidebar-header">
+<aside class="sidebar" style="width: {width}px" aria-label="File explorer">
+  <div
+    class="sidebar-header"
+    class:drag-target={folderPath && dragOverDir === folderPath}
+    role="none"
+    ondragover={(e) => { if (folderPath) { e.preventDefault(); dragOverDir = folderPath; } }}
+    ondragleave={() => { if (folderPath && dragOverDir === folderPath) dragOverDir = null; }}
+    ondrop={async (e) => {
+      if (!folderPath) return;
+      e.preventDefault();
+      dragOverDir = null;
+      if (dragSourcePath) {
+        await onmoveEntry?.({ sourcePath: dragSourcePath, targetDir: folderPath });
+      }
+      dragSourcePath = null;
+    }}
+  >
     <span class="sidebar-title" title={folderPath ?? "Explorer"}>
       {folderPath ? folderPath.split(/[\\/]/).pop() : "Explorer"}
     </span>
-    <button
-      class="open-folder-btn"
-      title="Open folder"
-      aria-label="Open folder"
-      onclick={() => onopenFolder?.()}
-    >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
-    </button>
+    <div class="header-actions">
+      <button
+        class="header-btn"
+        title="Trash & Restore"
+        aria-label="Open Trash"
+        onclick={() => onopenTrash?.()}
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg>
+      </button>
+      {#if folderPath}
+        <button
+          class="header-btn"
+          title="New file"
+          aria-label="New file"
+          onclick={() => folderPath && startCreate(folderPath, "file")}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+        </button>
+        <button
+          class="header-btn"
+          title="New folder"
+          aria-label="New folder"
+          onclick={() => folderPath && startCreate(folderPath, "folder")}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+        </button>
+        <button
+          class="header-btn"
+          title="Refresh explorer"
+          aria-label="Refresh explorer"
+          onclick={async () => { await onrefresh?.(); await reloadExpandedDirs(); }}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
+        </button>
+      {/if}
+      <button
+        class="header-btn"
+        title="Open folder"
+        aria-label="Open folder"
+        onclick={() => onopenFolder?.()}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
+      </button>
+    </div>
   </div>
+
+  {#if $settings.savedWorkspaces.length > 0}
+    <div class="ws-switcher">
+      <select
+        aria-label="Switch workspace"
+        value={folderPath ?? ""}
+        onchange={(e) => {
+          const val = (e.target as HTMLSelectElement).value;
+          if (val) onswitchWorkspace?.(val);
+        }}
+      >
+        <option value="" disabled>Workspaces ({$settings.savedWorkspaces.length})…</option>
+        {#each $settings.savedWorkspaces as ws (ws)}
+          <option value={ws}>{ws.split(/[\\/]/).pop()} ({ws})</option>
+        {/each}
+      </select>
+    </div>
+  {/if}
+
+  {#if $settings.pinnedFiles.length > 0}
+    <div class="pinned-section">
+      <div class="section-lbl">★ Pinned</div>
+      {#each $settings.pinnedFiles as p (p)}
+        <button
+          type="button"
+          class="tree-item file markdown"
+          class:active={p === activeFilePath}
+          onclick={() => onopenFile?.({ path: p })}
+          title={p}
+        >
+          <span class="tree-name">{p.split(/[\\/]/).pop()}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
 
   {#if loading}
     <p class="sidebar-loading">Loading…</p>
   {:else if !folderPath}
     <div class="sidebar-empty">
+      <svg class="empty-svg" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/>
+        <path d="M9 14l2-2 2 2 3-3"/>
+      </svg>
       <p>No folder open</p>
       <button class="primary-btn" onclick={() => onopenFolder?.()} aria-label="Open folder to see files">
         Open Folder
+      </button>
+      <button class="secondary-btn" onclick={() => onopenTemplates?.()} aria-label="Create note from template">
+        New from Template…
       </button>
 
       {#if recentFiles.length > 0}
@@ -133,19 +434,96 @@
       {/if}
     </div>
   {:else}
-    {@render treeList(entries, 0)}
+    {@render treeList(entries, 0, folderPath)}
   {/if}
 </aside>
 
+{#if ctxMenu}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+  <div
+    class="ctx-menu"
+    style="left: {ctxMenu.x}px; top: {ctxMenu.y}px;"
+    role="menu"
+    tabindex="-1"
+    onclick={(e) => e.stopPropagation()}
+  >
+    <button
+      role="menuitem"
+      onclick={() => ctxMenu && startCreate(ctxMenu.entry.is_dir ? ctxMenu.entry.path : parentOf(ctxMenu.entry.path), "file")}
+    >New File…</button>
+    <button
+      role="menuitem"
+      onclick={() => ctxMenu && startCreate(ctxMenu.entry.is_dir ? ctxMenu.entry.path : parentOf(ctxMenu.entry.path), "folder")}
+    >New Folder…</button>
+    <div class="ctx-sep"></div>
+    {#if !ctxMenu.entry.is_dir}
+      <button
+        role="menuitem"
+        onclick={() => {
+          if (!ctxMenu) return;
+          const p = ctxMenu.entry.path;
+          ctxMenu = null;
+          onopenFile?.({ path: p });
+        }}
+      >Open / Edit</button>
+      <button
+        role="menuitem"
+        onclick={() => {
+          if (!ctxMenu) return;
+          togglePin(ctxMenu.entry.path);
+          ctxMenu = null;
+        }}
+      >{$settings.pinnedFiles.includes(ctxMenu.entry.path) ? "Unpin" : "Pin to Top"}</button>
+    {/if}
+    <div class="ctx-colors">
+      {#each LABEL_COLORS as col (col)}
+        <button
+          type="button"
+          class="ctx-dot"
+          style="background: {col}"
+          title="Label color"
+          onclick={() => {
+            if (!ctxMenu) return;
+            setFileColor(ctxMenu.entry.path, col);
+            ctxMenu = null;
+          }}
+        ></button>
+      {/each}
+      <button
+        type="button"
+        class="ctx-clear"
+        title="Clear label"
+        onclick={() => {
+          if (!ctxMenu) return;
+          setFileColor(ctxMenu.entry.path, null);
+          ctxMenu = null;
+        }}
+      >×</button>
+    </div>
+    <div class="ctx-sep"></div>
+    <button role="menuitem" onclick={() => ctxMenu && startRename(ctxMenu.entry)}>Rename</button>
+    <button
+      role="menuitem"
+      class="danger"
+      onclick={() => {
+        if (!ctxMenu) return;
+        const e = ctxMenu.entry;
+        ctxMenu = null;
+        ondeleteEntry?.({ path: e.path, name: e.name, isDir: e.is_dir });
+      }}
+    >Move to Trash</button>
+  </div>
+{/if}
+
 <style>
   .sidebar {
-    width: 232px;
-    min-width: 170px;
-    max-width: 400px;
+    width: 240px;
+    min-width: 160px;
+    max-width: 520px;
     display: flex;
     flex-direction: column;
     background: var(--color-sidebar-bg);
-    border-right: 1px solid var(--color-border);
+    border-right: none;
     overflow: hidden;
     flex-shrink: 0;
   }
@@ -154,7 +532,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 8px 12px;
+    padding: 8px 10px 8px 12px;
     font-size: 11px;
     font-weight: 600;
     text-transform: uppercase;
@@ -162,15 +540,24 @@
     color: var(--color-sidebar-header);
     border-bottom: 1px solid var(--color-border);
     user-select: none;
+    gap: 6px;
   }
 
   .sidebar-title {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    flex: 1;
   }
 
-  .open-folder-btn {
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .header-btn {
     background: none;
     border: none;
     cursor: pointer;
@@ -182,7 +569,7 @@
     transition: background 0.12s, color 0.12s;
   }
 
-  .open-folder-btn:hover {
+  .header-btn:hover {
     background: var(--color-toolbar-hover);
     color: var(--color-text);
   }
@@ -209,11 +596,29 @@
     cursor: pointer;
     font-size: 12.5px;
     font-weight: 500;
-    transition: background 0.12s;
+    transition: opacity 0.12s;
   }
 
   .sidebar-empty .primary-btn:hover {
-    background: var(--color-accent-hover);
+    opacity: 0.9;
+  }
+
+  .sidebar-empty .secondary-btn {
+    margin-top: 8px;
+    padding: 7px 14px;
+    background: var(--color-surface-elevated);
+    color: var(--color-text);
+    border: 1px solid var(--color-border);
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 500;
+    transition: background 0.12s, border-color 0.12s;
+  }
+
+  .sidebar-empty .secondary-btn:hover {
+    background: var(--color-hover);
+    border-color: var(--color-accent);
   }
 
   .recent-section {
@@ -255,11 +660,92 @@
     margin: 1px 0;
   }
 
+  .tree-row {
+    display: flex;
+    align-items: center;
+    position: relative;
+    border-radius: 5px;
+  }
+
+  .tree-row.drag-target,
+  .sidebar-header.drag-target {
+    background: var(--color-accent-subtle);
+    outline: 1px dashed var(--color-accent);
+  }
+
+  .ws-switcher {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--color-border-subtle);
+  }
+
+  .ws-switcher select {
+    width: 100%;
+    padding: 3px 6px;
+    border: 1px solid var(--color-border);
+    border-radius: 5px;
+    background: var(--color-input-bg);
+    color: var(--color-text);
+    font-size: 11.5px;
+  }
+
+  .pinned-section {
+    padding: 6px 6px 4px;
+    border-bottom: 1px solid var(--color-border-subtle);
+  }
+
+  .section-lbl {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--color-muted);
+    padding: 2px 6px 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
+  .empty-svg {
+    color: var(--color-muted);
+    opacity: 0.65;
+    margin-bottom: 4px;
+  }
+
+  .color-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+
+  .ctx-colors {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+  }
+
+  .ctx-dot {
+    width: 12px !important;
+    height: 12px;
+    border-radius: 50% !important;
+    padding: 0 !important;
+  }
+
+  .ctx-clear {
+    width: auto !important;
+    padding: 0 4px !important;
+    color: var(--color-muted);
+    font-size: 12px;
+  }
+
+  .tree-row:hover {
+    background: var(--color-sidebar-hover);
+  }
+
   .tree-item {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: var(--ui-tree-py, 5px) 10px;
+    padding: var(--ui-tree-py, 5px) 8px;
     background: none;
     border: none;
     border-radius: 5px;
@@ -270,11 +756,12 @@
     color: var(--color-sidebar-text);
     white-space: nowrap;
     overflow: hidden;
-    transition: background 0.1s, color 0.1s;
+    flex: 1;
+    min-width: 0;
+    transition: color 0.1s;
   }
 
-  .tree-item:hover {
-    background: var(--color-sidebar-hover);
+  .tree-row:hover .tree-item {
     color: var(--color-text);
   }
 
@@ -282,6 +769,49 @@
     background: var(--color-accent-subtle);
     color: var(--color-accent);
     font-weight: 500;
+  }
+
+  .row-actions {
+    display: none;
+    align-items: center;
+    gap: 1px;
+    padding-right: 4px;
+    flex-shrink: 0;
+  }
+
+  .tree-row:hover .row-actions {
+    display: flex;
+  }
+
+  .row-actions button {
+    background: transparent;
+    border: none;
+    color: var(--color-muted);
+    cursor: pointer;
+    font-size: 11px;
+    padding: 2px 4px;
+    border-radius: 4px;
+    line-height: 1;
+  }
+
+  .row-actions button:hover {
+    background: var(--color-toolbar-hover);
+    color: var(--color-text);
+  }
+
+  .inline-edit-row {
+    padding: 2px 6px;
+  }
+
+  .inline-edit-row input {
+    width: 100%;
+    padding: 3px 6px;
+    font-size: 12.5px;
+    background: var(--color-bg);
+    color: var(--color-text);
+    border: 1px solid var(--color-accent);
+    border-radius: 4px;
+    outline: none;
   }
 
   .tree-name {
@@ -307,5 +837,61 @@
   .tree-item.markdown .tree-svg,
   .tree-item.active .tree-svg {
     color: var(--color-accent);
+  }
+
+  .tree-item.textfile .tree-svg {
+    color: var(--color-text-secondary);
+  }
+
+  .file-ext-badge {
+    margin-left: auto;
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    color: var(--color-muted);
+    flex-shrink: 0;
+  }
+
+  .ctx-menu {
+    position: fixed;
+    z-index: 500;
+    background: var(--color-surface-elevated);
+    color: var(--color-text);
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    padding: 4px;
+    min-width: 150px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .ctx-menu button {
+    text-align: left;
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    color: var(--color-text);
+    cursor: pointer;
+  }
+
+  .ctx-menu button:hover {
+    background: var(--color-accent-subtle);
+  }
+
+  .ctx-menu button.danger {
+    color: var(--color-danger);
+  }
+
+  .ctx-sep {
+    height: 1px;
+    background: var(--color-border);
+    margin: 4px 2px;
   }
 </style>

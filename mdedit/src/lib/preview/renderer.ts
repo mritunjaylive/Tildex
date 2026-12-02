@@ -2,6 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { patchPreview } from "./patcher";
 import { renderMath } from "./math";
 import { renderMermaid } from "./mermaid";
+import {
+  enhanceCodeBlocks,
+  enhanceCheckboxes,
+  enhanceHeadingsAndToc,
+  resolvePreviewImages,
+} from "./enhance";
 
 export interface RenderedBlock {
   index: number;
@@ -31,7 +37,8 @@ export async function renderFull(
   docId: string,
   source: string,
   version: number,
-  previewEl: HTMLElement
+  previewEl: HTMLElement,
+  filePath?: string | null
 ): Promise<void> {
   const resp = await invoke<RenderResponse>("render_markdown", {
     req: { doc_id: docId, source, version },
@@ -42,7 +49,7 @@ export async function renderFull(
   versionMap.set(docId, resp.version);
 
   patchPreview(previewEl, resp.blocks, true);
-  await postProcess(previewEl);
+  await postProcess(previewEl, filePath);
 }
 
 /**
@@ -52,7 +59,8 @@ export async function renderIncremental(
   docId: string,
   source: string,
   version: number,
-  previewEl: HTMLElement
+  previewEl: HTMLElement,
+  filePath?: string | null
 ): Promise<void> {
   const resp = await invoke<RenderResponse>("render_blocks", {
     req: { doc_id: docId, source, version },
@@ -64,15 +72,18 @@ export async function renderIncremental(
 
   if (resp.blocks.length > 0) {
     patchPreview(previewEl, resp.blocks, false);
-    await postProcess(previewEl);
+    await postProcess(previewEl, filePath);
   }
 }
 
-/** Run KaTeX and Mermaid on the preview after DOM patching */
-async function postProcess(previewEl: HTMLElement): Promise<void> {
-  // Run in parallel — they touch different elements
+/** Run KaTeX, Mermaid, code headers, interactive checkboxes, and local image resolution */
+async function postProcess(previewEl: HTMLElement, filePath?: string | null): Promise<void> {
   await Promise.all([
     renderMath(previewEl),
     renderMermaid(previewEl, _isDark),
   ]);
+  enhanceHeadingsAndToc(previewEl);
+  enhanceCodeBlocks(previewEl);
+  enhanceCheckboxes(previewEl);
+  resolvePreviewImages(previewEl, filePath);
 }

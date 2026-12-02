@@ -1,6 +1,8 @@
-import { keymap } from "@codemirror/view";
 import type { KeyBinding } from "@codemirror/view";
+import { getIndentUnit } from "@codemirror/language";
 import { type EditorState, type Transaction } from "@codemirror/state";
+
+const LIST_LINE_RE = /^(\s*)([-*+]|\d+\.)\s/;
 
 /**
  * When Enter is pressed inside a list item, continue the list.
@@ -13,17 +15,16 @@ function continueList({ state, dispatch }: { state: EditorState; dispatch: (t: T
   const line = state.doc.lineAt(range.head);
   const text = line.text;
 
+  // Task list: "- [ ] " or "- [x] "
+  const taskMatch = text.match(/^(\s*)([-*+])\s+\[([ xX])\]\s+(.*)/);
   // Unordered list: "- ", "* ", "+ "
   const ulMatch = text.match(/^(\s*)([-*+])\s+(.*)/);
   // Ordered list: "1. ", "2. "
   const olMatch = text.match(/^(\s*)(\d+)\.\s+(.*)/);
-  // Task list: "- [ ] " or "- [x] "
-  const taskMatch = text.match(/^(\s*)([-*+])\s+\[([ x])\]\s+(.*)/);
 
   if (taskMatch) {
     const [, indent, marker, , content] = taskMatch;
     if (!content) {
-      // Empty task item → end list
       dispatch(state.update({
         changes: { from: line.from, to: line.to, insert: "" },
         selection: { anchor: line.from },
@@ -80,39 +81,70 @@ function continueList({ state, dispatch }: { state: EditorState; dispatch: (t: T
 }
 
 /**
- * Tab inside a table cell moves to the next cell.
- * If at the last cell of a row, adds a new row.
+ * Tab inside a table cell moves to the next cell (or adds a row).
+ * Tab inside a list item indents the list item by one indent unit.
  */
-function tableTabHandler({ state, dispatch }: { state: EditorState; dispatch: (t: Transaction) => void }): boolean {
+function tabHandler({ state, dispatch }: { state: EditorState; dispatch: (t: Transaction) => void }): boolean {
   const range = state.selection.main;
   const line = state.doc.lineAt(range.head);
   const text = line.text;
 
-  // Only act inside a table row
-  if (!text.trim().startsWith("|")) return false;
+  // Table cell navigation
+  if (text.trim().startsWith("|")) {
+    const afterCursor = text.slice(range.head - line.from);
+    const pipeIdx = afterCursor.indexOf("|");
 
-  // Find the next | after the cursor
-  const afterCursor = text.slice(range.head - line.from);
-  const pipeIdx = afterCursor.indexOf("|");
+    if (pipeIdx >= 0) {
+      const newPos = range.head + pipeIdx + 1;
+      const ch = state.doc.sliceString(newPos, newPos + 1);
+      dispatch(state.update({
+        selection: { anchor: newPos + (ch === " " ? 1 : 0) },
+        scrollIntoView: true,
+      }));
+      return true;
+    }
 
-  if (pipeIdx >= 0) {
-    // Move to after the next pipe + space
-    const newPos = range.head + pipeIdx + 1;
-    // Skip a space if present
-    const ch = state.doc.sliceString(newPos, newPos + 1);
+    const cells = text.split("|").filter((_, i, arr) => i > 0 && i < arr.length - 1);
+    const newRow = "\n| " + cells.map(() => "   ").join(" | ") + " |";
     dispatch(state.update({
-      selection: { anchor: newPos + (ch === " " ? 1 : 0) },
+      changes: { from: line.to, insert: newRow },
+      selection: { anchor: line.to + 3 },
       scrollIntoView: true,
     }));
     return true;
   }
 
-  // End of row — append a new row
-  const cells = text.split("|").filter((_, i) => i > 0 && i < text.split("|").length - 1);
-  const newRow = "\n| " + cells.map(() => "   ").join(" | ") + " |";
+  // List item indent
+  if (LIST_LINE_RE.test(text)) {
+    const pad = " ".repeat(getIndentUnit(state));
+    dispatch(state.update({
+      changes: { from: line.from, insert: pad },
+      selection: { anchor: range.head + pad.length },
+      scrollIntoView: true,
+    }));
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Shift-Tab on a list item outdents it by up to one indent unit.
+ */
+function shiftTabHandler({ state, dispatch }: { state: EditorState; dispatch: (t: Transaction) => void }): boolean {
+  const range = state.selection.main;
+  const line = state.doc.lineAt(range.head);
+  const text = line.text;
+
+  if (!LIST_LINE_RE.test(text)) return false;
+
+  const leadingSpaces = text.match(/^ */)?.[0].length ?? 0;
+  if (leadingSpaces === 0) return true;
+
+  const removeCount = Math.min(leadingSpaces, getIndentUnit(state));
   dispatch(state.update({
-    changes: { from: line.to, insert: newRow },
-    selection: { anchor: line.to + 3 },
+    changes: { from: line.from, to: line.from + removeCount, insert: "" },
+    selection: { anchor: Math.max(line.from, range.head - removeCount) },
     scrollIntoView: true,
   }));
   return true;
@@ -120,5 +152,6 @@ function tableTabHandler({ state, dispatch }: { state: EditorState; dispatch: (t
 
 export const listContinuationKeymap: KeyBinding[] = [
   { key: "Enter", run: continueList },
-  { key: "Tab", run: tableTabHandler },
+  { key: "Tab", run: tabHandler },
+  { key: "Shift-Tab", run: shiftTabHandler },
 ];

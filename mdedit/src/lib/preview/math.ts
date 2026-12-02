@@ -28,12 +28,28 @@ export function preprocessMath(source: string): string {
   return source;
 }
 
+function readTexAttr(el: HTMLElement): string {
+  const raw = el.dataset.tex ?? "";
+  if (el.tagName.toLowerCase().startsWith("math-")) {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
 /**
  * Post-process the preview container: render any math placeholders using KaTeX.
  */
 export async function renderMath(container: HTMLElement): Promise<void> {
-  const inlineEls = container.querySelectorAll<HTMLElement>("math-inline");
-  const blockEls = container.querySelectorAll<HTMLElement>("math-block");
+  const inlineEls = container.querySelectorAll<HTMLElement>(
+    "span.math-inline[data-tex]:not([data-math-rendered]), math-inline"
+  );
+  const blockEls = container.querySelectorAll<HTMLElement>(
+    "div.math-block[data-tex]:not([data-math-rendered]), math-block"
+  );
 
   if (inlineEls.length === 0 && blockEls.length === 0) return;
 
@@ -41,10 +57,11 @@ export async function renderMath(container: HTMLElement): Promise<void> {
   if (!katex) return;
 
   for (const el of inlineEls) {
-    const tex = decodeURIComponent(el.dataset.tex ?? "");
+    const tex = readTexAttr(el);
     try {
       const span = document.createElement("span");
       span.className = "math-inline";
+      span.dataset.mathRendered = "1";
       span.innerHTML = katex.renderToString(tex, { displayMode: false, throwOnError: false });
       el.replaceWith(span);
     } catch {
@@ -53,10 +70,11 @@ export async function renderMath(container: HTMLElement): Promise<void> {
   }
 
   for (const el of blockEls) {
-    const tex = decodeURIComponent(el.dataset.tex ?? "");
+    const tex = readTexAttr(el);
     try {
       const div = document.createElement("div");
       div.className = "math-block";
+      div.dataset.mathRendered = "1";
       div.innerHTML = katex.renderToString(tex, { displayMode: true, throwOnError: false });
       el.replaceWith(div);
     } catch {

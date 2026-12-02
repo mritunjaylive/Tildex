@@ -1,36 +1,143 @@
 mod export;
 mod fs;
+mod git;
 mod os;
 mod render;
 mod search;
 
+use std::io::{IsTerminal, Read};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
-/// Payload sent to the frontend when a file should be opened on launch
+/// Payload sent to the frontend when a file or folder should be opened
 #[derive(Clone, serde::Serialize)]
-struct OpenFilePayload {
+struct OpenPathPayload {
     path: String,
 }
 
-/// Holds a CLI / context-menu file path passed at startup until the frontend consumes it.
+/// Holds CLI / context-menu / stdin paths passed at startup until the frontend consumes them.
 struct PendingOpenFile(Mutex<Option<String>>);
+struct PendingOpenFolder(Mutex<Option<String>>);
+struct PendingStdin(Mutex<Option<String>>);
 
 #[tauri::command]
 fn take_pending_open_file(state: tauri::State<'_, PendingOpenFile>) -> Option<String> {
     state.0.lock().ok().and_then(|mut guard| guard.take())
 }
 
+#[tauri::command]
+fn take_pending_open_folder(state: tauri::State<'_, PendingOpenFolder>) -> Option<String> {
+    state.0.lock().ok().and_then(|mut guard| guard.take())
+}
+
+#[tauri::command]
+fn take_pending_stdin(state: tauri::State<'_, PendingStdin>) -> Option<String> {
+    state.0.lock().ok().and_then(|mut guard| guard.take())
+}
+
+#[tauri::command]
+async fn open_mini_preview(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("mini-preview") {
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "mini-preview",
+        tauri::WebviewUrl::App("index.html?mini=1".into()),
+    )
+    .title("Tildex Mini Preview")
+    .inner_size(520.0, 640.0)
+    .always_on_top(true)
+    .build()
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn parse_deep_link(arg: &str) -> Option<(bool, String)> {
+    // Handles `tildex://open?path=...` or `tildex://folder?path=...`
+    let rest = arg.strip_prefix("tildex://")?;
+    let (route, query) = rest.split_once('?').unwrap_or((rest, ""));
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "path" {
+                let decoded = v
+                    .replace("%20", " ")
+                    .replace("%5C", "\\")
+                    .replace("%2F", "/")
+                    .replace("%3A", ":");
+                let is_dir = route.trim_end_matches('/') == "folder" || Path::new(&decoded).is_dir();
+                return Some((is_dir, decoded));
+            }
+        }
+    }
+    None
+}
+
+fn resolve_cli_path(arg: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
+    if arg.is_empty() || arg.starts_with('-') {
+        return None;
+    }
+    let raw = Path::new(arg);
+    let candidate = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else if let Some(cwd) = base_dir {
+        cwd.join(raw)
+    } else {
+        std::env::current_dir().ok()?.join(raw)
+    };
+    if !candidate.exists() {
+        return None;
+    }
+    Some(std::fs::canonicalize(&candidate).unwrap_or(candidate))
+}
+
+fn strip_win_verbatim(p: PathBuf) -> String {
+    let s = p.to_string_lossy().to_string();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(PendingOpenFile(Mutex::new(None)))
+        .manage(PendingOpenFolder(Mutex::new(None)))
+        .manage(PendingStdin(Mutex::new(None)))
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            let cwd_path = PathBuf::from(&cwd);
+            for arg in argv.into_iter().skip(1) {
+                if let Some((is_dir, path_str)) = parse_deep_link(&arg) {
+                    if is_dir {
+                        let _ = app.emit("open-folder-arg", OpenPathPayload { path: path_str });
+                    } else {
+                        let _ = app.emit("open-file-arg", OpenPathPayload { path: path_str });
+                    }
+                } else if let Some(resolved) = resolve_cli_path(&arg, Some(&cwd_path)) {
+                    let is_dir = resolved.is_dir();
+                    let path_str = strip_win_verbatim(resolved);
+                    if is_dir {
+                        let _ = app.emit("open-folder-arg", OpenPathPayload { path: path_str });
+                    } else {
+                        let _ = app.emit("open-file-arg", OpenPathPayload { path: path_str });
+                    }
+                }
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
-            // Startup file arg
+            // Startup file/folder/stdin/mini-window args
             take_pending_open_file,
+            take_pending_open_folder,
+            take_pending_stdin,
+            open_mini_preview,
             // Render commands
             render::commands::render_markdown,
             render::commands::render_blocks,
@@ -45,37 +152,115 @@ pub fn run() {
             fs::commands::add_recent_file,
             fs::commands::watch_file,
             fs::commands::unwatch_all,
-            // Search commands
+            fs::commands::list_markdown_files,
+            fs::commands::create_file,
+            fs::commands::create_directory,
+            fs::commands::rename_path,
+            fs::commands::delete_path,
+            fs::commands::save_image_asset,
+            fs::commands::import_image_asset,
+            fs::commands::trash_path,
+            fs::commands::list_trash,
+            fs::commands::restore_trash_item,
+            fs::commands::empty_trash,
+            // Version history commands
+            fs::history::save_snapshot,
+            fs::history::list_snapshots,
+            fs::history::get_snapshot_diff,
+            // Search & workspace index commands
             search::commands::find_in_folder,
-            // Export commands
+            search::commands::build_workspace_index,
+            // Git commands
+            git::commands::git_status,
+            git::commands::git_init,
+            git::commands::git_diff,
+            git::commands::git_stage,
+            git::commands::git_unstage,
+            git::commands::git_commit,
+            git::commands::git_branches,
+            git::commands::git_checkout,
+            git::commands::git_fetch,
+            git::commands::git_pull,
+            git::commands::git_push,
+            // Export & Import commands
             export::commands::export_html,
+            export::commands::render_html_body,
+            export::formats::export_latex,
+            export::formats::export_docx,
+            export::formats::export_epub,
+            export::formats::export_static_site,
+            export::formats::import_document,
             // OS integration commands
             os::is_context_menu_registered,
             os::register_context_menu,
             os::unregister_context_menu,
+            os::check_github_update,
+            os::download_and_install_update,
         ])
         .setup(|app| {
-            #[cfg(debug_assertions)]
-            {
-                if let Some(window) = app.get_webview_window("main") {
-                    window.open_devtools();
+            // Ensure Windows taskbar & Alt+Tab show the Tildex icon reliably even with `decorations: false`
+            if let Some(window) = app.get_webview_window("main") {
+                if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+                    let _ = window.set_icon(icon);
+                } else if let Some(icon) = app.default_window_icon().cloned() {
+                    let _ = window.set_icon(icon);
                 }
             }
 
-            // Handle file opened via command-line argument, OS file association, or context menu
+            // Handle CLI args (`tildex .`, `tildex file.md`, `tildex -` stdin pipe, `tildex://open?path=...`)
             let args: Vec<String> = std::env::args().collect();
-            if args.len() > 1 {
-                let path = args[1].clone();
-                if !path.starts_with('-') && std::path::Path::new(&path).exists() {
-                    if let Ok(mut pending) = app.state::<PendingOpenFile>().0.lock() {
-                        *pending = Some(path.clone());
+            let mut startup_files: Vec<String> = Vec::new();
+            let mut startup_folder: Option<String> = None;
+
+            if args.iter().skip(1).any(|a| a == "-") && !std::io::stdin().is_terminal() {
+                let mut stdin_buf = String::new();
+                if std::io::stdin().read_to_string(&mut stdin_buf).is_ok() && !stdin_buf.is_empty() {
+                    if let Ok(mut guard) = app.state::<PendingStdin>().0.lock() {
+                        *guard = Some(stdin_buf);
                     }
-                    let app_handle = app.handle().clone();
-                    tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                        let _ = app_handle.emit("open-file-arg", OpenFilePayload { path });
-                    });
                 }
+            }
+
+            for arg in args.into_iter().skip(1) {
+                if let Some((is_dir, path_str)) = parse_deep_link(&arg) {
+                    if is_dir {
+                        startup_folder = Some(path_str);
+                    } else {
+                        startup_files.push(path_str);
+                    }
+                } else if let Some(resolved) = resolve_cli_path(&arg, None) {
+                    let is_dir = resolved.is_dir();
+                    let path_str = strip_win_verbatim(resolved);
+                    if is_dir {
+                        startup_folder = Some(path_str);
+                    } else {
+                        startup_files.push(path_str);
+                    }
+                }
+            }
+
+            if let Some(folder_path) = &startup_folder {
+                if let Ok(mut pending) = app.state::<PendingOpenFolder>().0.lock() {
+                    *pending = Some(folder_path.clone());
+                }
+            }
+            if let Some(first_file) = startup_files.first() {
+                if let Ok(mut pending) = app.state::<PendingOpenFile>().0.lock() {
+                    *pending = Some(first_file.clone());
+                }
+            }
+
+            if startup_folder.is_some() || !startup_files.is_empty() {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    if let Some(folder) = startup_folder {
+                        let _ = app_handle.emit("open-folder-arg", OpenPathPayload { path: folder });
+                    }
+                    for path in startup_files {
+                        let _ = app_handle.emit("open-file-arg", OpenPathPayload { path });
+                    }
+                });
             }
 
             Ok(())

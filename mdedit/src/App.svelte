@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { listen } from "@tauri-apps/api/event";
+  import { emit, listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import { open as openDialog, save as saveDialog, ask, message } from "@tauri-apps/plugin-dialog";
+  import { open as openDialog, save as saveDialog, ask } from "@tauri-apps/plugin-dialog";
 
   import Toolbar from "./lib/components/Toolbar.svelte";
   import TabBar from "./lib/components/TabBar.svelte";
@@ -11,24 +11,45 @@
   import Sidebar from "./lib/components/Sidebar.svelte";
   import EditorPane from "./lib/components/EditorPane.svelte";
   import PreviewPane from "./lib/components/PreviewPane.svelte";
-  import FindReplace from "./lib/components/FindReplace.svelte";
+  import FindReplace, { type FindOptions } from "./lib/components/FindReplace.svelte";
   import FindInFolder from "./lib/components/FindInFolder.svelte";
   import SettingsPanel from "./lib/components/SettingsPanel.svelte";
   import CommandPalette from "./lib/components/CommandPalette.svelte";
   import QuickOpen from "./lib/components/QuickOpen.svelte";
   import OutlineSidebar from "./lib/components/OutlineSidebar.svelte";
+  import ToastContainer from "./lib/components/ToastContainer.svelte";
+  import TemplateModal from "./lib/components/TemplateModal.svelte";
+  import PrintDialog, { type PrintOptions } from "./lib/components/PrintDialog.svelte";
+  import KnowledgePanel from "./lib/components/KnowledgePanel.svelte";
+  import HistoryModal from "./lib/components/HistoryModal.svelte";
+  import GitPanel from "./lib/components/GitPanel.svelte";
+  import PresentationModal from "./lib/components/PresentationModal.svelte";
+  import TableEditorModal, { type TableData } from "./lib/components/TableEditorModal.svelte";
+  import UndoTimelineModal, { type UndoCheckpoint } from "./lib/components/UndoTimelineModal.svelte";
+  import TrashModal from "./lib/components/TrashModal.svelte";
+  import GraphModal from "./lib/components/GraphModal.svelte";
+  import CalendarModal from "./lib/components/CalendarModal.svelte";
+  import WritingStatsModal from "./lib/components/WritingStatsModal.svelte";
+  import EncryptModal from "./lib/components/EncryptModal.svelte";
+  import AiAssistantModal from "./lib/components/AiAssistantModal.svelte";
+  import PluginManagerModal from "./lib/components/PluginManagerModal.svelte";
   import type { Command } from "./lib/components/CommandPalette.svelte";
 
   import AboutDialog from "./lib/components/AboutDialog.svelte";
 
   import { tabsStore, activeTabId } from "./lib/stores/tabs";
-  import { settings } from "./lib/stores/settings";
+  import { settings, type PluginItem } from "./lib/stores/settings";
   import { workspace } from "./lib/stores/workspace";
+  import { workspaceIndex } from "./lib/stores/workspaceIndex";
   import { saveSession, loadSession } from "./lib/stores/session";
+  import { toast } from "./lib/stores/toast";
+  import { getWelcomeMarkdown, getSampleShowcaseMarkdown, getUserGuideMarkdown, type DocTemplate } from "./lib/templates";
+  import { isEncryptedDocument } from "./lib/crypto";
+  import { runPluginCode, runOnSavePlugins, type PluginApiContext } from "./lib/plugins";
   import type { Tab } from "./lib/stores/tabs";
-  import type { DirEntry } from "./lib/stores/workspace";
 
-  import { syncEditorToPreview } from "./lib/preview/scrollsync";
+  import { syncEditorToPreview, syncPreviewToEditor } from "./lib/preview/scrollsync";
+  import { rethemeMermaid } from "./lib/preview/mermaid";
   import type { EditorView } from "@codemirror/view";
 
   // ── Reactive state ────────────────────────────────────────────────────────
@@ -38,15 +59,24 @@
   let activeTab = $derived(tabs.find((t) => t.id === activeId));
 
   let editorRef: EditorPane | undefined = $state();
+  let secondaryEditorRef: EditorPane | undefined = $state();
+  let sidebarRef: Sidebar | undefined = $state();
   let previewRef: HTMLElement | undefined = $state();
   let editorViewRef: EditorView | undefined = $state();
 
   let cursorLine = $state(1);
   let cursorCol = $state(1);
   let selectionCount = $state(0);
+  let selectionWords = $state(0);
   let editorLineCount = $state(1);
+  let scrollProgress = $state(0);
   let saveStatus: "saved" | "unsaved" | "saving" = $state("saved");
   let isFileDragOver = $state(false);
+  let findMatchInfo: { current: number; total: number } = $state({ current: 0, total: 0 });
+
+  // Floating Mini-Preview Window mode
+  const isMiniWindow = typeof window !== "undefined" && window.location.search.includes("mini=1");
+  let miniDoc = $state({ docId: "mini", content: "", filePath: null as string | null, previewStyle: "github" as any, isDark: false });
 
   // Panel visibility
   let showFind = $state(false);
@@ -56,13 +86,49 @@
   let showQuickOpen = $state(false);
   let showAbout = $state(false);
   let showOutline = $state(false);
+  let showKnowledge = $state(false);
+  let showHistory = $state(false);
+  let showGit = $state(false);
+  let showPresentation = $state(false);
+  let showTemplates = $state(false);
+  let showPrintDialog = $state(false);
+  let showTableEditor = $state(false);
+  let tableEditorData = $state<TableData | null>(null);
+  let showUndoTimeline = $state(false);
+  let showTrash = $state(false);
+  let showGraph = $state(false);
+  let showCalendar = $state(false);
+  let showWritingStats = $state(false);
+  let showEncrypt = $state(false);
+  let encryptMode = $state<"encrypt" | "decrypt">("encrypt");
+  let showAi = $state(false);
+  let aiSourceText = $state("");
+  let aiHasSelection = $state(false);
+  let showPlugins = $state(false);
+
+  // Undo Timeline checkpoints per tab & Pomodoro Timer & Voice Dictation
+  let undoCheckpointsMap = $state(new Map<string, UndoCheckpoint[]>());
+  let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
+  let pomoRunning = $state(false);
+  let pomoMode = $state<"work" | "break">("work");
+  let pomoSecondsLeft = $state(25 * 60);
+  let pomoInterval: ReturnType<typeof setInterval> | null = null;
+  let dictating = $state(false);
+  let speechRec: { stop?: () => void } | null = null;
+
+  // Side-by-side secondary file pane
+  let secondaryTabId: string | null = $state(null);
+  let secondaryMode: "editor" | "preview" = $state("editor");
+  const secondaryTab = $derived(secondaryTabId ? tabs.find((t) => t.id === secondaryTabId) : undefined);
 
   // All files in workspace for quick-open
   let workspaceFiles: { name: string; path: string; relativePath: string }[] = $state([]);
   let recentFiles: string[] = $state([]);
 
-  let splitContainer: HTMLElement;
+  let mainAreaEl: HTMLElement | undefined = $state();
+  let splitContainer: HTMLElement | undefined = $state();
   let isDragging = $state(false);
+  let isDraggingSidebar = $state(false);
   let recoveryInterval: ReturnType<typeof setInterval> | null = null;
   let sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -75,8 +141,15 @@
   const wordCount = $derived(countWords(activeTab?.content ?? ""));
   const charCount = $derived(activeTab?.content.length ?? 0);
   const lineCount = $derived(activeTab ? editorLineCount : 1);
+  const isPlainText = $derived(
+    Boolean(
+      (activeTab?.filePath && /\.txt$/i.test(activeTab.filePath)) ||
+      (activeTab?.title && /\.txt$/i.test(activeTab.title))
+    )
+  );
   const isDark = $derived(
     $settings.theme === "dark" ||
+    $settings.theme === "high-contrast" ||
     ($settings.theme === "system" && systemDark)
   );
 
@@ -122,9 +195,23 @@
     mediaQuery.addEventListener("change", onMediaChange);
 
     let unlistenOpen: (() => void) | undefined;
+    let unlistenFolder: (() => void) | undefined;
+    let unlistenMini: (() => void) | undefined;
     let unlisten: (() => void) | undefined;
     let unlistenDragDrop: (() => void) | undefined;
     let destroyed = false;
+
+    if (isMiniWindow) {
+      (async () => {
+        unlistenMini = await listen<typeof miniDoc>("mini-preview-sync", ({ payload }) => {
+          miniDoc = payload;
+        });
+      })();
+      return () => {
+        mediaQuery.removeEventListener("change", onMediaChange);
+        unlistenMini?.();
+      };
+    }
 
     (async () => {
       // Restore previous session
@@ -161,31 +248,68 @@
         recentFiles = await invoke<string[]>("get_recent_files");
       } catch {}
 
-      // Listen for file opened via CLI argument, OS file association, or context menu
+      // Listen for files/folders opened via CLI (`tildex .`, `tildex file.md`), OS association, or single-instance
       unlistenOpen = await listen<{ path: string }>("open-file-arg", ({ payload }) => {
         handleOpenFile(payload.path);
       });
+      unlistenFolder = await listen<{ path: string }>("open-folder-arg", async ({ payload }) => {
+        await workspace.openFolder(payload.path);
+        await buildWorkspaceFiles(payload.path);
+        queueSessionSave();
+      });
 
+      let openedFromCli = false;
       try {
+        const pendingFolder = await invoke<string | null>("take_pending_open_folder");
+        if (pendingFolder) {
+          await workspace.openFolder(pendingFolder);
+          await buildWorkspaceFiles(pendingFolder);
+          openedFromCli = true;
+        }
         const pendingPath = await invoke<string | null>("take_pending_open_file");
         if (pendingPath) {
           await handleOpenFile(pendingPath);
+          openedFromCli = true;
+        }
+        const pendingStdin = await invoke<string | null>("take_pending_stdin");
+        if (pendingStdin) {
+          tabsStore.openTemplate("stdin.md", pendingStdin, true);
+          editorRef?.setContent(pendingStdin);
+          openedFromCli = true;
         }
       } catch {}
 
+      // First-launch Welcome guide when opening fresh with no CLI file/folder
+      if (!session && !openedFromCli) {
+        try {
+          if (!localStorage.getItem("tildex_welcomed")) {
+            localStorage.setItem("tildex_welcomed", "1");
+            const welcome = getWelcomeMarkdown();
+            tabsStore.openTemplate("Welcome to Tildex.md", welcome, true);
+            editorRef?.setContent(welcome);
+          }
+        } catch {}
+      }
+
       // Listen for external file changes
-      unlisten = await listen<{ path: string }>("file-changed", async ({ payload }) => {
+      unlisten = await listen<{ path: string }>("file-changed", ({ payload }) => {
         const tab = tabs.find(t => t.filePath === payload.path);
         if (!tab) return;
-        const reload = await ask(`"${tab.title}" was changed externally. Reload?`, {
-          title: "File Changed",
-          kind: "info",
+        toast.info(`"${tab.title}" changed on disk`, {
+          duration: 8000,
+          actionLabel: "Reload",
+          onAction: async () => {
+            try {
+              const content = await invoke<string>("read_file", { path: payload.path });
+              tabsStore.updateContent(tab.id, content);
+              tabsStore.markSaved(tab.id, payload.path);
+              if (tab.id === activeId) editorRef?.setContent(content);
+              toast.success(`Reloaded "${tab.title}"`);
+            } catch (e) {
+              toast.error(`Reload failed: ${e}`);
+            }
+          },
         });
-        if (reload) {
-          const content = await invoke<string>("read_file", { path: payload.path });
-          tabsStore.updateContent(tab.id, content);
-          if (tab.id === activeId) editorRef?.setContent(content);
-        }
       });
 
       // Listen for native OS drag-and-drop file events
@@ -199,6 +323,8 @@
           for (const p of event.payload.paths) {
             if (/\.(md|markdown|mdown|txt)$/i.test(p)) {
               await handleOpenFile(p);
+            } else if (/\.(png|jpe?g|gif|webp|svg)$/i.test(p)) {
+              await handleImportDroppedImage(p);
             }
           }
         }
@@ -210,7 +336,12 @@
       mediaQuery.removeEventListener("change", onMediaChange);
       if (recoveryInterval) clearInterval(recoveryInterval);
       if (sessionSaveTimer) clearTimeout(sessionSaveTimer);
+      if (checkpointTimer) clearTimeout(checkpointTimer);
+      if (pomoInterval) clearInterval(pomoInterval);
+      speechRec?.stop?.();
       unlistenOpen?.();
+      unlistenFolder?.();
+      unlistenMini?.();
       unlisten?.();
       unlistenDragDrop?.();
     };
@@ -256,7 +387,12 @@
     if (!filePath) {
       const selected = await openDialog({
         multiple: false,
-        filters: [{ name: "Markdown", extensions: ["md", "markdown", "mdown"] }, { name: "All Files", extensions: ["*"] }],
+        filters: [
+          { name: "Markdown & Text", extensions: ["md", "markdown", "mdown", "txt"] },
+          { name: "Markdown", extensions: ["md", "markdown", "mdown"] },
+          { name: "Plain Text", extensions: ["txt"] },
+          { name: "All Files", extensions: ["*"] },
+        ],
       });
       if (!selected || Array.isArray(selected)) return;
       filePath = selected;
@@ -268,6 +404,10 @@
     editorRef?.setContent(content);
     // Start watching for external changes
     invoke("watch_file", { path: filePath }).catch(() => {});
+    if (isEncryptedDocument(content)) {
+      encryptMode = "decrypt";
+      showEncrypt = true;
+    }
     queueSessionSave();
   }
 
@@ -293,9 +433,13 @@
       await invoke("write_file", { path: tab.filePath, content: tab.content });
       tabsStore.markSaved(tab.id, tab.filePath);
       await invoke("delete_recovery", { filePath: tab.filePath });
+      invoke("save_snapshot", { filePath: tab.filePath, content: tab.content }).catch(() => {});
+      await mirrorToSyncFolder(tab.filePath, tab.content);
+      await runOnSavePlugins($settings.plugins, makePluginContext());
+      if ($workspace.folderPath) workspaceIndex.refresh($workspace.folderPath);
       saveStatus = "saved";
     } catch (e) {
-      await message(`Save failed: ${e}`, { title: "Error", kind: "error" });
+      toast.error(`Save failed: ${e}`);
       saveStatus = "unsaved";
     }
     queueSessionSave();
@@ -304,7 +448,13 @@
   async function handleSaveFileAs() {
     const tab = tabsStore.getActive();
     if (!tab) return;
-    const savePath = await saveDialog({ filters: [{ name: "Markdown", extensions: ["md"] }] });
+    const savePath = await saveDialog({
+      filters: [
+        { name: "Markdown", extensions: ["md"] },
+        { name: "Plain Text", extensions: ["txt"] },
+        { name: "Encrypted Note", extensions: ["tildex-enc"] },
+      ],
+    });
     if (!savePath) return;
     saveStatus = "saving";
     try {
@@ -313,9 +463,13 @@
       await invoke("add_recent_file", { filePath: savePath });
       recentFiles = await invoke<string[]>("get_recent_files").catch(() => recentFiles);
       await invoke("delete_recovery", { filePath: savePath });
+      invoke("save_snapshot", { filePath: savePath, content: tab.content }).catch(() => {});
+      await mirrorToSyncFolder(savePath, tab.content);
+      await runOnSavePlugins($settings.plugins, makePluginContext());
+      if ($workspace.folderPath) workspaceIndex.refresh($workspace.folderPath);
       saveStatus = "saved";
     } catch (e) {
-      await message(`Save failed: ${e}`, { title: "Error", kind: "error" });
+      toast.error(`Save failed: ${e}`);
       saveStatus = "unsaved";
     }
     queueSessionSave();
@@ -325,25 +479,469 @@
     const selected = await openDialog({ directory: true, multiple: false });
     if (!selected || Array.isArray(selected)) return;
     const p = selected as string;
+    await openWorkspaceFolder(p);
+  }
+
+  async function openWorkspaceFolder(p: string) {
     await workspace.openFolder(p);
     await buildWorkspaceFiles(p);
+    settings.update((s) => ({
+      ...s,
+      savedWorkspaces: [p, ...s.savedWorkspaces.filter((w) => w !== p)].slice(0, 10),
+    }));
     queueSessionSave();
   }
 
   async function buildWorkspaceFiles(folderPath: string) {
-    // Flatten the folder tree one level deep for quick-open
     try {
-      const entries = await invoke<DirEntry[]>("list_directory", { path: folderPath });
-      workspaceFiles = entries
-        .filter(e => !e.is_dir && e.is_markdown)
-        .map(e => ({
-          name: e.name,
-          path: e.path,
-          relativePath: e.path.startsWith(folderPath)
-            ? e.path.slice(folderPath.length).replace(/^[\\/]/, "")
-            : e.path,
-        }));
+      const paths = await invoke<string[]>("list_markdown_files", { folder: folderPath });
+      const normRoot = folderPath.replace(/[\\/]+$/, "");
+      workspaceFiles = paths.map((p) => {
+        const name = p.split(/[\\/]/).pop() ?? p;
+        const rel = p.startsWith(normRoot)
+          ? p.slice(normRoot.length).replace(/^[\\/]/, "")
+          : p;
+        return { name, path: p, relativePath: rel };
+      });
     } catch {}
+    workspaceIndex.refresh(folderPath);
+  }
+
+  async function handleOpenWikiLink(target: string) {
+    const norm = target.replace(/\.(md|markdown|mdown)$/i, "").trim().toLowerCase();
+    const match = $workspaceIndex.notes.find(
+      (n) =>
+        n.name.toLowerCase() === norm ||
+        n.relative_path.replace(/\\/g, "/").replace(/\.(md|markdown|mdown)$/i, "").toLowerCase() === norm
+    ) ?? workspaceFiles.find(
+      (f) => f.name.replace(/\.(md|markdown|mdown)$/i, "").toLowerCase() === norm
+    );
+
+    if (match) {
+      await handleOpenFile(match.path);
+      return;
+    }
+
+    const folder = $workspace.folderPath;
+    if (folder) {
+      toast.info(`Note "${target}.md" not found`, {
+        duration: 7000,
+        actionLabel: "Create Note",
+        onAction: async () => {
+          await handleCreateFile({ parentDir: folder, name: `${target}.md` });
+        },
+      });
+    } else {
+      toast.warning(`Open a folder workspace to resolve [[${target}]]`);
+    }
+  }
+
+  function toggleSecondaryPane() {
+    if (secondaryTabId) {
+      secondaryTabId = null;
+      return;
+    }
+    const other = tabs.find((t) => t.id !== activeId);
+    if (other) {
+      secondaryTabId = other.id;
+    } else {
+      const created = tabsStore.newTab();
+      secondaryTabId = created.id;
+    }
+  }
+
+  async function refreshWorkspace() {
+    await workspace.refresh();
+    await sidebarRef?.reloadExpandedDirs();
+    if ($workspace.folderPath) {
+      await buildWorkspaceFiles($workspace.folderPath);
+    }
+  }
+
+  function joinChildPath(dir: string, name: string): string {
+    const sep = dir.includes("\\") ? "\\" : "/";
+    return dir.replace(/[\\/]+$/, "") + sep + name;
+  }
+
+  async function handleCreateFile({ parentDir, name }: { parentDir: string; name: string }) {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const targetName = /\.[a-z0-9]+$/i.test(trimmed) ? trimmed : `${trimmed}.md`;
+    const newPath = joinChildPath(parentDir, targetName);
+    try {
+      await invoke("create_file", { path: newPath });
+      await refreshWorkspace();
+      await handleOpenFile(newPath);
+      toast.success(`Created ${targetName}`);
+    } catch (e) {
+      toast.error(`Failed to create file: ${e}`);
+    }
+  }
+
+  async function handleCreateFolder({ parentDir, name }: { parentDir: string; name: string }) {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const newPath = joinChildPath(parentDir, trimmed);
+    try {
+      await invoke("create_directory", { path: newPath });
+      await refreshWorkspace();
+      toast.success(`Created folder ${trimmed}`);
+    } catch (e) {
+      toast.error(`Failed to create folder: ${e}`);
+    }
+  }
+
+  async function handleRenameEntry({ oldPath, newName, isDir }: { oldPath: string; newName: string; isDir: boolean }) {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    const parentDir = oldPath.replace(/[\\/][^\\/]+$/, "");
+    const newPath = joinChildPath(parentDir, trimmed);
+    if (newPath === oldPath) return;
+    try {
+      await invoke("rename_path", { oldPath, newPath });
+      tabsStore.renamePath(oldPath, newPath, isDir);
+      await refreshWorkspace();
+      toast.success(`Renamed to ${trimmed}`);
+    } catch (e) {
+      toast.error(`Rename failed: ${e}`);
+    }
+  }
+
+  async function handleDeleteEntry({ path, name, isDir }: { path: string; name: string; isDir: boolean }) {
+    const yes = await ask(`Move ${isDir ? "folder" : "file"} "${name}" to Trash?`, {
+      title: "Move to Trash",
+      kind: "warning",
+    });
+    if (!yes) return;
+    try {
+      await invoke("trash_path", { path });
+      tabsStore.handleDeletedPath(path, isDir);
+      await refreshWorkspace();
+      toast.info(`Moved "${name}" to Trash`);
+    } catch (e) {
+      toast.error(`Move to Trash failed: ${e}`);
+    }
+  }
+
+  async function handleMoveEntry({ sourcePath, targetDir }: { sourcePath: string; targetDir: string }) {
+    const name = sourcePath.split(/[\\/]/).pop();
+    if (!name) return;
+    const destPath = joinChildPath(targetDir, name);
+    if (destPath === sourcePath || targetDir.startsWith(sourcePath)) return;
+    try {
+      await invoke("rename_path", { oldPath: sourcePath, newPath: destPath });
+      tabsStore.renamePath(sourcePath, destPath, false);
+      await refreshWorkspace();
+      toast.success(`Moved ${name}`);
+    } catch (e) {
+      toast.error(`Move failed: ${e}`);
+    }
+  }
+
+  async function mirrorToSyncFolder(filePath: string, content: string) {
+    const syncDir = $settings.cloudSyncFolder.trim();
+    if (!syncDir) return;
+    const name = filePath.split(/[\\/]/).pop();
+    if (!name) return;
+    try {
+      await invoke("write_file", { path: joinChildPath(syncDir, name), content });
+    } catch {}
+  }
+
+  function makePluginContext(): PluginApiContext {
+    return {
+      getContent: () => tabsStore.getActive()?.content ?? "",
+      setContent: (text: string) => {
+        if (!activeId) return;
+        tabsStore.updateContent(activeId, text);
+        editorRef?.setContent(text);
+      },
+      insertText: (text: string) => {
+        editorRef?.insertText(text);
+      },
+      getFilePath: () => tabsStore.getActive()?.filePath ?? null,
+      notify: (msg: string) => toast.info(msg),
+    };
+  }
+
+  async function handleRunPlugin(plugin: PluginItem) {
+    try {
+      await runPluginCode(plugin, makePluginContext());
+    } catch (e) {
+      toast.error(`Plugin error: ${e}`);
+    }
+  }
+
+  async function handleOpenDailyNote(dateIso: string) {
+    const folder = $workspace.folderPath;
+    if (!folder) {
+      const content = `# Daily Note — ${dateIso}\n\n## Priorities\n\n- [ ] \n\n## Notes\n\n`;
+      tabsStore.openTemplate(`${dateIso}.md`, content, false);
+      editorRef?.setContent(content);
+      return;
+    }
+    const existing = $workspaceIndex.notes.find((n) => n.name === dateIso);
+    if (existing) {
+      await handleOpenFile(existing.path);
+      return;
+    }
+    const dailyDir = joinChildPath(folder, "daily");
+    const target = joinChildPath(dailyDir, `${dateIso}.md`);
+    try {
+      await invoke("create_directory", { path: dailyDir }).catch(() => {});
+      await invoke("write_file", {
+        path: target,
+        content: `# Daily Note — ${dateIso}\n\n## Top Priorities\n\n- [ ] \n\n## Notes & Scratchpad\n\n`,
+      });
+      await refreshWorkspace();
+      await handleOpenFile(target);
+      toast.success(`Created daily note ${dateIso}.md`);
+    } catch (e) {
+      toast.error(`Daily note failed: ${e}`);
+    }
+  }
+
+  function handleReorderOutlineSection({ fromIndex, toIndex }: { fromIndex: number; toIndex: number }) {
+    const tab = tabsStore.getActive();
+    if (!tab) return;
+    const lines = tab.content.split("\n");
+    const headings: { level: number; lineIdx: number }[] = [];
+    let inFence = false;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].trim().startsWith("```") || lines[i].trim().startsWith("~~~")) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      const m = lines[i].match(/^(#{1,6})\s+/);
+      if (m) headings.push({ level: m[1].length, lineIdx: i });
+    }
+    const fromH = headings[fromIndex];
+    const toH = headings[toIndex];
+    if (!fromH || !toH) return;
+
+    let endLine = lines.length;
+    for (let k = fromIndex + 1; k < headings.length; k++) {
+      if (headings[k].level <= fromH.level) {
+        endLine = headings[k].lineIdx;
+        break;
+      }
+    }
+    const sectionLines = lines.slice(fromH.lineIdx, endLine);
+    const remaining = [...lines.slice(0, fromH.lineIdx), ...lines.slice(endLine)];
+    const adjustedTarget = toH.lineIdx > fromH.lineIdx ? toH.lineIdx - sectionLines.length : toH.lineIdx;
+    const nextLines = [
+      ...remaining.slice(0, adjustedTarget),
+      ...sectionLines,
+      ...remaining.slice(adjustedTarget),
+    ];
+    const nextText = nextLines.join("\n");
+    tabsStore.updateContent(tab.id, nextText);
+    editorRef?.setContent(nextText);
+    toast.success("Reordered section");
+  }
+
+  async function handleExportFormat(fmt: "docx" | "epub" | "latex") {
+    const tab = tabsStore.getActive();
+    if (!tab) return;
+    const extMap = { docx: ["Word Document", "docx"], epub: ["EPUB E-Book", "epub"], latex: ["LaTeX Document", "tex"] } as const;
+    const [label, ext] = extMap[fmt];
+    const savePath = await saveDialog({ filters: [{ name: label, extensions: [ext] }] });
+    if (!savePath) return;
+    try {
+      if (fmt === "latex") {
+        await invoke("export_latex", { source: tab.content, outputPath: savePath, title: tab.title });
+      } else if (fmt === "docx") {
+        await invoke("export_docx", { source: tab.content, outputPath: savePath, title: tab.title });
+      } else {
+        await invoke("export_epub", { docId: tab.id, source: tab.content, outputPath: savePath, title: tab.title });
+      }
+      toast.success(`Exported ${ext.toUpperCase()} successfully!`);
+    } catch (e) {
+      toast.error(`Export failed: ${e}`);
+    }
+  }
+
+  async function handleExportStaticSite() {
+    const folder = $workspace.folderPath;
+    if (!folder) {
+      toast.warning("Open a folder workspace first.");
+      return;
+    }
+    const outDir = await openDialog({ directory: true, multiple: false, title: "Select Static Site Output Folder" });
+    if (!outDir || Array.isArray(outDir)) return;
+    try {
+      const count = await invoke<number>("export_static_site", {
+        folder,
+        outputDir: outDir,
+        style: $settings.previewStyle,
+      });
+      toast.success(`Published ${count} pages to ${outDir}`);
+    } catch (e) {
+      toast.error(`Static site export failed: ${e}`);
+    }
+  }
+
+  async function handleImportDocument() {
+    const selected = await openDialog({
+      multiple: false,
+      filters: [{ name: "Documents", extensions: ["docx", "html", "htm", "enex", "txt"] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    try {
+      const res = await invoke<{ title: string; markdown: string }>("import_document", { path: selected });
+      tabsStore.openTemplate(res.title, res.markdown, false);
+      editorRef?.setContent(res.markdown);
+      toast.success(`Imported ${res.title}`);
+    } catch (e) {
+      toast.error(`Import failed: ${e}`);
+    }
+  }
+
+  function startPomodoro(mode: "work" | "break") {
+    pomoMode = mode;
+    pomoSecondsLeft = mode === "work" ? 25 * 60 : 5 * 60;
+    pomoRunning = true;
+    if (pomoInterval) clearInterval(pomoInterval);
+    pomoInterval = setInterval(() => {
+      if (!pomoRunning) return;
+      if (pomoSecondsLeft <= 1) {
+        pomoRunning = false;
+        if (pomoInterval) clearInterval(pomoInterval);
+        pomoInterval = null;
+        toast.success(pomoMode === "work" ? "Pomodoro focus session complete!" : "Break finished!");
+        pomoSecondsLeft = 0;
+      } else {
+        pomoSecondsLeft--;
+      }
+    }, 1000);
+  }
+
+  function toggleVoiceDictation() {
+    if (dictating && speechRec) {
+      speechRec.stop?.();
+      dictating = false;
+      toast.info("Stopped dictation");
+      return;
+    }
+    const Ctor = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!Ctor) {
+      toast.warning("Voice dictation (Web Speech API) is not supported in this runtime.");
+      return;
+    }
+    try {
+      const rec = new Ctor();
+      rec.continuous = true;
+      rec.interimResults = false;
+      rec.onresult = (ev: any) => {
+        const last = ev.results[ev.results.length - 1];
+        const transcript = last?.[0]?.transcript;
+        if (transcript) editorRef?.insertText(`${transcript} `);
+      };
+      rec.onerror = () => { dictating = false; };
+      rec.onend = () => { dictating = false; };
+      rec.start();
+      speechRec = rec;
+      dictating = true;
+      toast.info("Listening for voice dictation…");
+    } catch (e) {
+      toast.error(`Voice dictation error: ${e}`);
+    }
+  }
+
+  function openTableEditor() {
+    tableEditorData = editorRef?.getTableAtCursor() ?? null;
+    showTableEditor = true;
+  }
+
+  function openAiModal(customSelected?: string) {
+    const sel = customSelected ?? editorRef?.getSelectedText() ?? "";
+    aiHasSelection = sel.length > 0;
+    aiSourceText = sel || activeTab?.content || "";
+    showAi = true;
+  }
+
+  async function handleImagePaste(ext: string, bytes: number[]) {
+    const tab = tabsStore.getActive();
+    if (!tab) return;
+    try {
+      const relPath = await invoke<string>("save_image_asset", {
+        docPath: tab.filePath,
+        folderPath: $workspace.folderPath,
+        ext,
+        data: bytes,
+      });
+      editorRef?.insertText(`![image](${relPath})`);
+      toast.success(`Saved image to ${relPath}`);
+    } catch (e) {
+      toast.error(`Failed to save image: ${e}`);
+    }
+  }
+
+  async function handleImportDroppedImage(sourcePath: string) {
+    const tab = tabsStore.getActive();
+    if (!tab) return;
+    try {
+      const relPath = await invoke<string>("import_image_asset", {
+        sourcePath,
+        docPath: tab.filePath,
+        folderPath: $workspace.folderPath,
+      });
+      const base = sourcePath.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "image";
+      editorRef?.insertText(`![${base}](${relPath})`);
+      toast.success(`Imported image to ${relPath}`);
+    } catch (e) {
+      toast.error(`Failed to import image: ${e}`);
+    }
+  }
+
+  async function handleCopyHtml() {
+    const tab = tabsStore.getActive();
+    if (!tab) return;
+    try {
+      const html = await invoke<string>("render_html_body", {
+        docId: tab.id,
+        source: tab.content,
+      });
+      if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([html], { type: "text/html" }),
+            "text/plain": new Blob([html], { type: "text/plain" }),
+          }),
+        ]);
+      } else {
+        await navigator.clipboard?.writeText(html);
+      }
+      toast.success("Copied rendered HTML to clipboard");
+    } catch (e) {
+      toast.error(`Copy HTML failed: ${e}`);
+    }
+  }
+
+  function handleOpenTemplate(tpl: DocTemplate) {
+    const content = tpl.build();
+    tabsStore.openTemplate(tpl.suggestedName, content, false);
+    editorRef?.setContent(content);
+    queueSessionSave();
+  }
+
+  function handleOpenWelcome() {
+    const content = getWelcomeMarkdown();
+    tabsStore.openTemplate("Welcome to Tildex.md", content, false);
+    editorRef?.setContent(content);
+    queueSessionSave();
+  }
+
+  function handleOpenSampleShowcase() {
+    const content = getSampleShowcaseMarkdown();
+    tabsStore.openTemplate("Sample_Markdown_Showcase.md", content, false);
+    editorRef?.setContent(content);
+    queueSessionSave();
+  }
+
+  function handleOpenUserGuide() {
+    const content = getUserGuideMarkdown();
+    tabsStore.openTemplate("Tildex_User_Guide.md", content, false);
+    editorRef?.setContent(content);
+    queueSessionSave();
   }
 
   async function handleExportHtml() {
@@ -355,54 +953,263 @@
       await invoke("export_html", {
         req: { doc_id: tab.id, source: tab.content, output_path: savePath, title: tab.title, style: $settings.previewStyle },
       });
-      await message("Exported successfully!", { title: "Export", kind: "info" });
+      toast.success("Exported HTML successfully!");
     } catch (e) {
-      await message(`Export failed: ${e}`, { title: "Error", kind: "error" });
+      toast.error(`Export failed: ${e}`);
     }
   }
 
   function handlePrintPdf() {
-    // Switch to preview-only temporarily, trigger browser print, then restore
+    showPrintDialog = true;
+  }
+
+  async function executePrint(options: PrintOptions) {
+    const marginMap = { narrow: "12mm", normal: "20mm", wide: "28mm" } as const;
+    const chosenMargin = marginMap[options.margins];
     const prev = $settings.viewMode;
     settings.update(s => ({ ...s, viewMode: "preview" }));
+    await tick();
+
+    const previewContentEl = document.querySelector<HTMLElement>(".preview-area .preview-content");
+    let rethemedMermaid = false;
+    if (options.forceLightPaper && previewContentEl && isDark) {
+      await rethemeMermaid(previewContentEl, false);
+      rethemedMermaid = true;
+    }
+
+    const printStyleEl = document.createElement("style");
+    printStyleEl.id = "tildex-dynamic-print";
+    const tabTitle = (activeTab?.title ?? "Document").replace(/["\\]/g, "");
+    printStyleEl.textContent = `
+      @media print {
+        @page {
+          size: ${options.pageSize};
+          margin: ${options.includeBrowserHeaders ? chosenMargin : "0mm"};
+        }
+        ${!options.includeBrowserHeaders ? `
+          #app .preview-pane {
+            display: table !important;
+            width: 100% !important;
+            table-layout: fixed !important;
+            border-collapse: collapse !important;
+          }
+          #app .preview-pane .print-page-spacer-top {
+            display: table-header-group !important;
+          }
+          #app .preview-pane .print-page-spacer-bottom {
+            display: table-footer-group !important;
+          }
+          #app .preview-pane .print-spacer-row {
+            display: table-row !important;
+          }
+          #app .preview-pane .print-spacer-cell {
+            display: table-cell !important;
+            height: ${chosenMargin} !important;
+            min-height: ${chosenMargin} !important;
+            line-height: 1px !important;
+            font-size: 1px !important;
+            color: transparent !important;
+            border: none !important;
+            padding: 0 !important;
+          }
+          #app .preview-pane .print-page-body {
+            display: table-row-group !important;
+          }
+          #app .preview-pane .print-body-row {
+            display: table-row !important;
+          }
+          #app .preview-pane .print-body-cell {
+            display: table-cell !important;
+            padding-left: ${chosenMargin} !important;
+            padding-right: ${chosenMargin} !important;
+          }
+          #app .preview-pane .preview-content {
+            padding-left: 0 !important;
+            padding-right: 0 !important;
+          }
+          #app .preview-pane .front-matter {
+            margin: 0 0 16px !important;
+            padding: 10px 14px !important;
+          }
+        ` : ""}
+        ${options.forceLightPaper ? `
+          :root, html, body {
+            --color-bg: #ffffff !important;
+            --color-surface: #f6f8fa !important;
+            --color-surface-elevated: #ffffff !important;
+            --color-text: #1f2328 !important;
+            --color-text-secondary: #57606a !important;
+            --color-muted: #57606a !important;
+            --color-preview-bg: #ffffff !important;
+            --color-preview-text: #1f2328 !important;
+            --color-code-bg: #f1f3f5 !important;
+            --color-pre-bg: #f6f8fa !important;
+            --color-border: #d0d7de !important;
+            --color-quote-border: #d0d7de !important;
+            --color-table-border: #d0d7de !important;
+            --color-th-bg: #f6f8fa !important;
+            --color-tr-even: #f9fafb !important;
+            background: #ffffff !important;
+            color: #1f2328 !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          .app, .main-area, .split-container, .preview-area, .preview-pane, .preview-content {
+            background: #ffffff !important;
+            color: #1f2328 !important;
+          }
+          #app .preview-pane .preview-content .code-block-wrapper,
+          #app .preview-pane .preview-content .code-block-wrapper pre,
+          #app .preview-pane .preview-content pre,
+          #app .preview-pane .preview-content pre.code-block {
+            background: #f6f8fa !important;
+            color: #1f2328 !important;
+            border-color: #d0d7de !important;
+          }
+          #app .preview-pane .preview-content .code-block-wrapper {
+            border: 1px solid #d0d7de !important;
+          }
+          #app .preview-pane .preview-content .code-block-header {
+            background: #eaeef2 !important;
+            color: #57606a !important;
+            border-bottom: 1px solid #d0d7de !important;
+          }
+          #app .preview-pane .preview-content pre.code-block code {
+            color: #24292f !important;
+          }
+          #app .preview-pane .preview-content pre.code-block code span {
+            filter: brightness(0.42) contrast(1.45);
+          }
+          #app .preview-pane .front-matter,
+          #app .preview-pane .preview-content .markdown-toc {
+            background: #f6f8fa !important;
+            color: #1f2328 !important;
+            border-color: #d0d7de !important;
+          }
+          #app .preview-pane .front-matter th {
+            color: #57606a !important;
+          }
+          #app .preview-pane .front-matter td {
+            color: #1f2328 !important;
+          }
+          #app .preview-pane .preview-content input[type="checkbox"] {
+            accent-color: #0969da !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          #app .preview-pane .preview-content .callout-note { background: #f0f6fc !important; color: #1f2328 !important; }
+          #app .preview-pane .preview-content .callout-tip { background: #dafbe1 !important; color: #1f2328 !important; }
+          #app .preview-pane .preview-content .callout-important { background: #fbefff !important; color: #1f2328 !important; }
+          #app .preview-pane .preview-content .callout-warning { background: #fff8c5 !important; color: #1f2328 !important; }
+          #app .preview-pane .preview-content .callout-caution { background: #ffebe9 !important; color: #1f2328 !important; }
+          #app .preview-pane .preview-content .callout-note .callout-title { color: #0969da !important; }
+          #app .preview-pane .preview-content .callout-tip .callout-title { color: #1a7f37 !important; }
+          #app .preview-pane .preview-content .callout-important .callout-title { color: #8250df !important; }
+          #app .preview-pane .preview-content .callout-warning .callout-title { color: #9a6700 !important; }
+          #app .preview-pane .preview-content .callout-caution .callout-title { color: #cf222e !important; }
+        ` : ""}
+        #app .preview-pane .preview-content {
+          font-size: ${Math.round(15.5 * options.scale)}px !important;
+          max-width: none !important;
+        }
+        #app .preview-pane .preview-content .task-list-item,
+        #app .preview-pane .preview-content li:has(> input[type="checkbox"]) {
+          list-style: none !important;
+        }
+        ${options.includeHeader ? `
+          .print-page-body::before {
+            content: "${tabTitle}";
+            display: block;
+            font-size: 11px;
+            color: #6b7280;
+            border-bottom: 1px solid #e5e7eb;
+            padding: 0 ${options.includeBrowserHeaders ? "0" : chosenMargin} 6px;
+            margin-bottom: 14px;
+          }
+        ` : ""}
+      }
+    `;
+    document.head.appendChild(printStyleEl);
+
+    const cleanup = () => {
+      printStyleEl.remove();
+      if (rethemedMermaid && previewContentEl) {
+        void rethemeMermaid(previewContentEl, isDark);
+      }
+      settings.update(s => ({ ...s, viewMode: prev }));
+      window.removeEventListener("afterprint", cleanup);
+    };
+    window.addEventListener("afterprint", cleanup);
+
     setTimeout(() => {
       window.print();
-      settings.update(s => ({ ...s, viewMode: prev }));
+      setTimeout(() => {
+        if (printStyleEl.isConnected) cleanup();
+      }, 1500);
     }, 150);
   }
 
   // ── Find / Replace ────────────────────────────────────────────────────────
 
-  function handleFind(detail: { query: string; caseSensitive: boolean; useRegex: boolean; direction: "next" | "prev" }) {
-    // Delegate to CodeMirror's built-in search panel via keyboard simulation
-    // The CodeMirror search extension is already registered; we just trigger it.
-    editorRef?.triggerFind(detail);
+  function handleQueryChange(detail: FindOptions) {
+    if (editorRef) {
+      findMatchInfo = editorRef.updateSearch(detail);
+    }
   }
 
-  function handleReplace(detail: { query: string; replacement: string; caseSensitive: boolean; useRegex: boolean }) {
-    editorRef?.triggerReplace(detail);
+  function handleFind(detail: FindOptions & { direction: "next" | "prev" }) {
+    if (editorRef) {
+      findMatchInfo = editorRef.triggerFind(detail);
+    }
   }
 
-  function handleReplaceAll(detail: { query: string; replacement: string; caseSensitive: boolean; useRegex: boolean }) {
-    editorRef?.triggerReplaceAll(detail);
+  function handleReplace(detail: FindOptions & { replacement: string }) {
+    if (editorRef) {
+      findMatchInfo = editorRef.triggerReplace(detail);
+    }
+  }
+
+  function handleReplaceAll(detail: FindOptions & { replacement: string }) {
+    if (editorRef) {
+      findMatchInfo = editorRef.triggerReplaceAll(detail);
+    }
   }
 
   // ── Keyboard shortcuts ────────────────────────────────────────────────────
 
+  function formatShortcutEvent(e: KeyboardEvent): string {
+    const parts: string[] = [];
+    if (e.ctrlKey || e.metaKey) parts.push("Ctrl");
+    if (e.altKey) parts.push("Alt");
+    if (e.shiftKey) parts.push("Shift");
+    parts.push(e.key.length === 1 ? e.key.toUpperCase() : e.key);
+    return parts.join("+");
+  }
+
+  function matchesShortcut(e: KeyboardEvent, name: string, fallback: () => boolean): boolean {
+    const custom = $settings.customShortcuts[name];
+    if (custom) {
+      return formatShortcutEvent(e).toLowerCase() === custom.toLowerCase();
+    }
+    return fallback();
+  }
+
   function handleKeydown(e: KeyboardEvent) {
     const ctrl = e.ctrlKey || e.metaKey;
+    if (matchesShortcut(e, "newTab", () => ctrl && !e.shiftKey && e.key === "t")) { e.preventDefault(); tabsStore.newTab(); queueSessionSave(); return; }
+    if (matchesShortcut(e, "save", () => ctrl && !e.shiftKey && e.key === "s")) { e.preventDefault(); handleSaveFile(); return; }
+    if (matchesShortcut(e, "quickOpen", () => ctrl && !e.shiftKey && e.key === "p")) { e.preventDefault(); showQuickOpen = true; return; }
+    if (matchesShortcut(e, "palette", () => ctrl && e.shiftKey && e.key === "P")) { e.preventDefault(); showPalette = true; return; }
+    if (matchesShortcut(e, "presentation", () => false)) { e.preventDefault(); showPresentation = true; return; }
+
     if (ctrl && !e.shiftKey && e.key === "o") { e.preventDefault(); handleOpenFile(); }
-    if (ctrl && !e.shiftKey && e.key === "s") { e.preventDefault(); handleSaveFile(); }
     if (ctrl && e.shiftKey && e.key === "S") { e.preventDefault(); handleSaveFileAs(); }
-    if (ctrl && !e.shiftKey && e.key === "t") { e.preventDefault(); tabsStore.newTab(); queueSessionSave(); }
     if (ctrl && !e.shiftKey && e.key === "w") { e.preventDefault(); if (activeId) closeTabWithConfirm(activeId); }
     if (ctrl && !e.shiftKey && e.key === "e") { e.preventDefault(); cycleViewMode(); }
     if (ctrl && e.key === "\\") { e.preventDefault(); settings.update(s => ({ ...s, sidebarVisible: !s.sidebarVisible })); }
     if (e.key === "F11") { e.preventDefault(); settings.update(s => ({ ...s, zenMode: !s.zenMode })); }
     if (ctrl && !e.shiftKey && e.key === "f") { e.preventDefault(); showFind = !showFind; showFindInFolder = false; }
     if (ctrl && e.shiftKey && e.key === "F") { e.preventDefault(); showFindInFolder = !showFindInFolder; showFind = false; }
-    if (ctrl && !e.shiftKey && e.key === "p") { e.preventDefault(); showQuickOpen = true; }
-    if (ctrl && e.shiftKey && e.key === "P") { e.preventDefault(); showPalette = true; }
     if (ctrl && e.shiftKey && e.key === ",") { e.preventDefault(); showSettings = true; }
   }
 
@@ -421,13 +1228,45 @@
     tabsStore.updateContent(activeId, text);
     saveStatus = "unsaved";
     queueSessionSave();
+
+    // Sync floating mini preview if open
+    emit("mini-preview-sync", {
+      docId: activeId,
+      content: text,
+      filePath: activeTab?.filePath ?? null,
+      previewStyle: $settings.previewStyle,
+      isDark,
+    }).catch(() => {});
+
+    // Capture debounced Undo Timeline checkpoint
+    if (checkpointTimer) clearTimeout(checkpointTimer);
+    const tabId = activeId;
+    checkpointTimer = setTimeout(() => {
+      const list = undoCheckpointsMap.get(tabId) ?? [];
+      if (list.length === 0 || list[list.length - 1].content !== text) {
+        const nextList = [
+          ...list,
+          { id: Date.now(), timestamp: Date.now(), content: text, lineCount: text.split("\n").length },
+        ].slice(-40);
+        const nextMap = new Map(undoCheckpointsMap);
+        nextMap.set(tabId, nextList);
+        undoCheckpointsMap = nextMap;
+      }
+    }, 3000);
   }
 
   // ── Scroll sync ───────────────────────────────────────────────────────────
 
   function handleScroll(view: EditorView) {
-    if (!previewRef || $settings.viewMode !== "split") return;
+    if (!$settings.scrollSync || !previewRef || $settings.viewMode !== "split") return;
     syncEditorToPreview(view, previewRef);
+  }
+
+  function handlePreviewScroll(el: HTMLElement) {
+    if (!$settings.scrollSync || $settings.viewMode !== "split") return;
+    const view = editorRef?.getView();
+    if (!view) return;
+    syncPreviewToEditor(el, view);
   }
 
   // ── Jump to line (from outline or find-in-folder) ─────────────────────────
@@ -439,56 +1278,127 @@
   // ── Theme & UI Appearance ─────────────────────────────────────────────────
 
   function applyAppearance() {
-    const dark = $settings.theme === "dark" || ($settings.theme === "system" && systemDark);
+    const t = $settings.theme;
+    const dark = t === "dark" || t === "high-contrast" || (t === "system" && systemDark);
     const accent = $settings.accentColor || "#3b82f6";
     const root = document.documentElement;
     root.classList.toggle("dark", dark);
+    root.dataset.theme = t;
     root.dataset.density = $settings.uiDensity;
+    root.dataset.frosted = $settings.frostedSidebar ? "true" : "false";
+    root.dataset.reducedMotion = $settings.reducedMotion ? "true" : "false";
     root.style.setProperty("--ui-font-size", `${$settings.uiFontSize}px`);
+    root.style.zoom = `${($settings.uiZoom || 100) / 100}`;
     root.style.setProperty("--color-accent", accent);
     root.style.setProperty("--color-accent-hover", accent);
     root.style.setProperty("--color-accent-subtle", `color-mix(in srgb, ${accent} 16%, transparent)`);
     root.style.setProperty("--color-cursor", accent);
   }
 
-  $effect(() => { applyAppearance(); });
+  $effect(() => {
+    applyAppearance();
+    if (!isMiniWindow && activeTab) {
+      emit("mini-preview-sync", {
+        docId: activeTab.id,
+        content: activeTab.content,
+        filePath: activeTab.filePath,
+        previewStyle: $settings.previewStyle,
+        isDark,
+      }).catch(() => {});
+    }
+  });
 
   // ── Divider drag ──────────────────────────────────────────────────────────
 
   function startDrag(e: MouseEvent) { isDragging = true; e.preventDefault(); }
+  function startSidebarDrag(e: MouseEvent) { isDraggingSidebar = true; e.preventDefault(); }
 
   function onMouseMove(e: MouseEvent) {
+    if (isDraggingSidebar && mainAreaEl) {
+      const rect = mainAreaEl.getBoundingClientRect();
+      const px = Math.round(Math.max(160, Math.min(520, e.clientX - rect.left)));
+      settings.update(s => ({ ...s, sidebarWidth: px }));
+      return;
+    }
     if (!isDragging || !splitContainer) return;
     const rect = splitContainer.getBoundingClientRect();
     const pct = Math.max(20, Math.min(80, ((e.clientX - rect.left) / rect.width) * 100));
     settings.update(s => ({ ...s, editorWidth: pct }));
   }
 
-  function stopDrag() { isDragging = false; }
+  function stopDrag() { isDragging = false; isDraggingSidebar = false; }
 
   // ── Command palette commands ──────────────────────────────────────────────
 
   const paletteCommands: Command[] = [
     { id: "new-tab",        label: "New Tab",                shortcut: "Ctrl+T",         action: () => tabsStore.newTab() },
+    { id: "new-template",   label: "New from Template…",     shortcut: "",               action: () => { showTemplates = true; } },
+    { id: "open-welcome",   label: "Open Welcome / Feature Tour", shortcut: "",          action: () => handleOpenWelcome() },
+    { id: "open-sample",    label: "Open Sample Markdown Showcase", shortcut: "",        action: () => handleOpenSampleShowcase() },
+    { id: "open-guide",     label: "Open Tildex User Guide",       shortcut: "",        action: () => handleOpenUserGuide() },
     { id: "open-file",      label: "Open File…",             shortcut: "Ctrl+O",         action: () => handleOpenFile() },
     { id: "open-folder",    label: "Open Folder…",           shortcut: "",               action: () => handleOpenFolder() },
     { id: "save",           label: "Save",                   shortcut: "Ctrl+S",         action: () => handleSaveFile() },
     { id: "save-as",        label: "Save As…",               shortcut: "Ctrl+Shift+S",   action: () => handleSaveFileAs() },
+    { id: "copy-html",      label: "Copy Rendered HTML",     shortcut: "",               action: () => handleCopyHtml() },
     { id: "export-html",    label: "Export as HTML",         shortcut: "",               action: () => handleExportHtml() },
-    { id: "export-pdf",     label: "Print / Export as PDF",  shortcut: "Ctrl+P (Print)", action: () => handlePrintPdf() },
+    { id: "export-docx",    label: "Export as Word (.docx)", shortcut: "",               action: () => handleExportFormat("docx") },
+    { id: "export-epub",    label: "Export as EPUB (.epub)", shortcut: "",               action: () => handleExportFormat("epub") },
+    { id: "export-latex",   label: "Export as LaTeX (.tex)", shortcut: "",               action: () => handleExportFormat("latex") },
+    { id: "export-site",    label: "Publish Workspace as Static HTML Site…", shortcut: "", action: () => handleExportStaticSite() },
+    { id: "import-doc",     label: "Import DOCX / HTML / ENEX / Text…", shortcut: "",    action: () => handleImportDocument() },
+    { id: "export-pdf",     label: "Print / Export as PDF…", shortcut: "",               action: () => handlePrintPdf() },
     { id: "find",           label: "Find / Replace",         shortcut: "Ctrl+F",         action: () => { showFind = true; } },
     { id: "find-folder",    label: "Find in Folder",         shortcut: "Ctrl+Shift+F",   action: () => { showFindInFolder = true; } },
     { id: "quick-open",     label: "Quick Open File",        shortcut: "Ctrl+P",         action: () => { showQuickOpen = true; } },
     { id: "toggle-split",   label: "Cycle View Mode",        shortcut: "Ctrl+E",         action: () => cycleViewMode() },
+    { id: "split-second",   label: "Toggle Side-by-Side Second File Pane", shortcut: "", action: () => toggleSecondaryPane() },
+    { id: "mini-preview",   label: "Open Floating Mini-Preview Window", shortcut: "",     action: () => invoke("open_mini_preview").catch((e) => toast.error(String(e))) },
     { id: "toggle-sidebar", label: "Toggle Sidebar",         shortcut: "Ctrl+\\",        action: () => settings.update(s => ({ ...s, sidebarVisible: !s.sidebarVisible })) },
     { id: "toggle-outline", label: "Toggle Outline",         shortcut: "",               action: () => { showOutline = !showOutline; } },
+    { id: "toggle-links",   label: "Toggle Backlinks & Tags", shortcut: "",              action: () => { showKnowledge = !showKnowledge; } },
+    { id: "graph-view",     label: "Knowledge Graph View",   shortcut: "",               action: () => { showGraph = true; } },
+    { id: "daily-note",     label: "Open Today's Daily Note", shortcut: "",              action: () => { const d = new Date(); handleOpenDailyNote(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`); } },
+    { id: "calendar-view",  label: "Daily Notes Calendar…",  shortcut: "",               action: () => { showCalendar = true; } },
+    { id: "table-editor",   label: "Visual Table Editor…",   shortcut: "",               action: () => openTableEditor() },
+    { id: "undo-timeline",  label: "Visual Undo Timeline…",  shortcut: "",               action: () => { showUndoTimeline = true; } },
+    { id: "version-history",label: "Version History & Diff…", shortcut: "",              action: () => { showHistory = true; } },
+    { id: "trash-view",     label: "Open Trash & Restore…",  shortcut: "",               action: () => { showTrash = true; } },
+    { id: "git-panel",      label: "Git Status & Commit…",   shortcut: "",               action: () => { showGit = true; } },
+    { id: "writing-stats",  label: "Writing Goals, Pomodoro & Readability…", shortcut: "", action: () => { showWritingStats = true; } },
+    { id: "ai-assistant",   label: "AI Writing Assistant…",  shortcut: "",               action: () => openAiModal() },
+    { id: "encrypt-note",   label: "Encrypt Note (AES-256-GCM)…", shortcut: "",          action: () => { encryptMode = "encrypt"; showEncrypt = true; } },
+    { id: "decrypt-note",   label: "Decrypt Note…",          shortcut: "",               action: () => { encryptMode = "decrypt"; showEncrypt = true; } },
+    { id: "plugins-mgr",    label: "Plugins & Hooks Manager…", shortcut: "",             action: () => { showPlugins = true; } },
+    { id: "voice-dictate",  label: "Toggle Voice Dictation", shortcut: "",               action: () => toggleVoiceDictation() },
+    { id: "line-up",        label: "Line: Move Line Up",     shortcut: "Alt+Up",         action: () => editorRef?.runLineOp("moveUp") },
+    { id: "line-down",      label: "Line: Move Line Down",   shortcut: "Alt+Down",       action: () => editorRef?.runLineOp("moveDown") },
+    { id: "line-dup",       label: "Line: Duplicate Line",   shortcut: "Shift+Alt+Down", action: () => editorRef?.runLineOp("duplicate") },
+    { id: "line-del",       label: "Line: Delete Line",      shortcut: "",               action: () => editorRef?.runLineOp("delete") },
+    { id: "line-join",      label: "Line: Join Lines",       shortcut: "Ctrl+J",         action: () => editorRef?.runLineOp("join") },
+    { id: "line-sort",      label: "Lines: Sort Selected Lines A-Z", shortcut: "",       action: () => editorRef?.runLineOp("sort") },
+    { id: "presentation",   label: "Presentation Mode (Slides)", shortcut: "",           action: () => { showPresentation = true; } },
     { id: "zen-mode",       label: "Toggle Zen Mode",        shortcut: "F11",            action: () => settings.update(s => ({ ...s, zenMode: !s.zenMode })) },
+    { id: "live-preview",   label: "Toggle Live Preview (WYSIWYG-lite)", shortcut: "",   action: () => settings.update(s => ({ ...s, livePreview: !s.livePreview })) },
+    { id: "typewriter",     label: "Toggle Typewriter Scrolling", shortcut: "",          action: () => settings.update(s => ({ ...s, typewriterMode: !s.typewriterMode })) },
+    { id: "scroll-sync",    label: "Toggle Scroll Synchronization", shortcut: "",        action: () => settings.update(s => ({ ...s, scrollSync: !s.scrollSync })) },
+    { id: "ribbon-labels",  label: "Toggle Ribbon Icon Labels", shortcut: "",            action: () => settings.update(s => ({ ...s, ribbonLabels: !s.ribbonLabels })) },
+    { id: "focus-mode",     label: "Toggle Focus Mode (Dim Inactive)", shortcut: "",     action: () => settings.update(s => ({ ...s, focusMode: !s.focusMode })) },
+    { id: "vim-mode",       label: "Keymap: Toggle Vim Mode", shortcut: "",              action: () => settings.update(s => ({ ...s, keymapMode: s.keymapMode === "vim" ? "default" : "vim" })) },
+    { id: "emacs-mode",     label: "Keymap: Toggle Emacs Mode", shortcut: "",            action: () => settings.update(s => ({ ...s, keymapMode: s.keymapMode === "emacs" ? "default" : "emacs" })) },
+    { id: "spell-check",    label: "Toggle Spell Check",     shortcut: "",               action: () => settings.update(s => ({ ...s, spellCheck: !s.spellCheck })) },
     { id: "settings",       label: "Open Settings",          shortcut: "Ctrl+Shift+,",   action: () => { showSettings = true; } },
     { id: "theme-light",    label: "Theme: Light",           action: () => settings.update(s => ({ ...s, theme: "light" })) },
     { id: "theme-dark",     label: "Theme: Dark",            action: () => settings.update(s => ({ ...s, theme: "dark" })) },
+    { id: "theme-sepia",    label: "Theme: Sepia Paper",     action: () => settings.update(s => ({ ...s, theme: "sepia" })) },
+    { id: "theme-hc",       label: "Theme: High Contrast",   action: () => settings.update(s => ({ ...s, theme: "high-contrast" })) },
     { id: "theme-system",   label: "Theme: System",          action: () => settings.update(s => ({ ...s, theme: "system" })) },
     { id: "preview-github", label: "Preview Style: GitHub",  action: () => settings.update(s => ({ ...s, previewStyle: "github" })) },
     { id: "preview-serif",  label: "Preview Style: Serif",   action: () => settings.update(s => ({ ...s, previewStyle: "serif" })) },
+    { id: "preview-acad",   label: "Preview Style: Academic", action: () => settings.update(s => ({ ...s, previewStyle: "academic" })) },
+    { id: "preview-notion", label: "Preview Style: Notion-like", action: () => settings.update(s => ({ ...s, previewStyle: "notion" })) },
+    { id: "preview-news",   label: "Preview Style: Newspaper", action: () => settings.update(s => ({ ...s, previewStyle: "newspaper" })) },
+    { id: "preview-min",    label: "Preview Style: Minimal", action: () => settings.update(s => ({ ...s, previewStyle: "minimal" })) },
     { id: "scheme-vivid",   label: "Syntax: Vivid High-Contrast", action: () => settings.update(s => ({ ...s, editorColorScheme: "vivid" })) },
     { id: "scheme-monokai", label: "Syntax: Monokai Pro",         action: () => settings.update(s => ({ ...s, editorColorScheme: "monokai" })) },
     { id: "scheme-solar",   label: "Syntax: Solar Amber",         action: () => settings.update(s => ({ ...s, editorColorScheme: "solar" })) },
@@ -496,17 +1406,17 @@
     { id: "register-ctx",   label: "Add 'Open with Tildex' to Explorer Context Menu", action: async () => {
       try {
         await invoke("register_context_menu");
-        await message("'Open with Tildex' context menu added for .md, .markdown, and .mdown files.", { title: "Tildex", kind: "info" });
+        toast.success("'Open with Tildex' context menu added for .md, .markdown, .mdown, and .txt files.");
       } catch (e) {
-        await message(`Failed to register context menu: ${e}`, { title: "Error", kind: "error" });
+        toast.error(`Failed to register context menu: ${e}`);
       }
     } },
     { id: "unregister-ctx", label: "Remove 'Open with Tildex' from Explorer Context Menu", action: async () => {
       try {
         await invoke("unregister_context_menu");
-        await message("'Open with Tildex' context menu removed.", { title: "Tildex", kind: "info" });
+        toast.info("'Open with Tildex' context menu removed.");
       } catch (e) {
-        await message(`Failed to remove context menu: ${e}`, { title: "Error", kind: "error" });
+        toast.error(`Failed to remove context menu: ${e}`);
       }
     } },
     { id: "about",         label: "About Tildex",           action: () => { showAbout = true; } },
@@ -515,6 +1425,13 @@
 
   const allPaletteCommands = $derived([
     ...paletteCommands,
+    ...$settings.plugins
+      .filter((p) => p.enabled && p.hook === "command")
+      .map((p) => ({
+        id: `plugin-${p.id}`,
+        label: `Plugin: ${p.name}`,
+        action: () => handleRunPlugin(p),
+      })),
     ...recentFiles.map((fp, i) => ({
       id: `recent-${i}`,
       label: `Recent: ${fp.split(/[\\/]/).pop()}`,
@@ -529,24 +1446,73 @@
   on:mouseup={stopDrag}
 />
 
+{#if isMiniWindow}
+  <div class="mini-window">
+    <PreviewPane
+      docId={miniDoc.docId}
+      content={miniDoc.content}
+      filePath={miniDoc.filePath}
+      previewStyle={miniDoc.previewStyle}
+      isDark={miniDoc.isDark}
+    />
+  </div>
+{:else}
 <div class="app" class:zen={$settings.zenMode}>
   {#if !$settings.zenMode}
     <Toolbar
       viewMode={$settings.viewMode}
       isDirty={activeTab?.isDirty ?? false}
       fileName={activeTab?.title ?? ""}
+      scrollSync={$settings.scrollSync}
+      ribbonLabels={$settings.ribbonLabels}
+      focusMode={$settings.focusMode}
+      typewriterMode={$settings.typewriterMode}
+      zenMode={$settings.zenMode}
+      sidebarVisible={$settings.sidebarVisible}
+      showOutline={showOutline}
+      showKnowledge={showKnowledge}
+      hasSplitPane={secondaryTab !== null}
       onformat={(d) => editorRef?.dispatchFormat(d.type)}
+      onundo={() => editorRef?.triggerUndo()}
+      onredo={() => editorRef?.triggerRedo()}
       onnewFile={() => tabsStore.newTab()}
+      onopenTemplates={() => { showTemplates = true; }}
       onopenFile={() => handleOpenFile()}
       onsaveFile={handleSaveFile}
       onsaveFileAs={handleSaveFileAs}
+      oncopyHtml={handleCopyHtml}
       onexportHtml={handleExportHtml}
       onprintPdf={handlePrintPdf}
       ontoggleSidebar={() => settings.update(s => ({ ...s, sidebarVisible: !s.sidebarVisible }))}
       onsetViewMode={(d) => settings.update(s => ({ ...s, viewMode: d.mode }))}
+      ontoggleScrollSync={() => settings.update(s => ({ ...s, scrollSync: !s.scrollSync }))}
+      ontoggleRibbonLabels={() => settings.update(s => ({ ...s, ribbonLabels: !s.ribbonLabels }))}
+      ontoggleFocusMode={() => settings.update(s => ({ ...s, focusMode: !s.focusMode }))}
+      ontoggleTypewriter={() => settings.update(s => ({ ...s, typewriterMode: !s.typewriterMode }))}
+      ontoggleZenMode={() => settings.update(s => ({ ...s, zenMode: !s.zenMode }))}
       ontoggleOutline={() => { showOutline = !showOutline; }}
+      ontoggleKnowledge={() => { showKnowledge = !showKnowledge; }}
+      ontoggleSplitPane={toggleSecondaryPane}
+      onopenFind={() => { showFind = true; showFindInFolder = false; }}
+      onopenFindInFolder={() => { showFindInFolder = true; showFind = false; }}
+      onopenTableEditor={openTableEditor}
+      onopenHistory={() => { showHistory = true; }}
+      onopenGit={() => { showGit = true; }}
+      onopenGraph={() => { showGraph = true; }}
+      onopenCalendar={() => { showCalendar = true; }}
+      onopenStats={() => { showWritingStats = true; }}
+      onopenAi={() => openAiModal()}
+      onopenEncrypt={() => { encryptMode = "encrypt"; showEncrypt = true; }}
+      onopenUndoTimeline={() => { showUndoTimeline = true; }}
+      onopenTrash={() => { showTrash = true; }}
+      onopenPlugins={() => { showPlugins = true; }}
+      onstartPresentation={() => { showPresentation = true; }}
       onopenSettings={() => { showSettings = true; }}
       onopenPalette={() => { showPalette = true; }}
+      onopenWelcome={handleOpenWelcome}
+      onopenSampleMarkdown={handleOpenSampleShowcase}
+      onopenUserGuide={handleOpenUserGuide}
+      onopenAbout={() => { showAbout = true; }}
     />
 
     <TabBar
@@ -557,15 +1523,30 @@
       onnewTab={() => { tabsStore.newTab(); queueSessionSave(); }}
       onreorderTab={(d) => { tabsStore.reorderTab(d.fromIndex, d.toIndex); queueSessionSave(); }}
     />
+
+    {#if $settings.showBreadcrumbs}
+      <div class="breadcrumb-bar" aria-label="Document breadcrumbs">
+        <span>{$workspace.folderPath ? $workspace.folderPath.split(/[\\/]/).pop() : "Scratchpad"}</span>
+        <span class="bc-sep">›</span>
+        <span class="bc-file">{activeTab?.filePath && $workspace.folderPath && activeTab.filePath.startsWith($workspace.folderPath) ? activeTab.filePath.slice($workspace.folderPath.length).replace(/^[\\/]/, "") : (activeTab?.title ?? "Untitled")}</span>
+        <span class="bc-sep">·</span>
+        <span>Ln {cursorLine}</span>
+      </div>
+    {/if}
+
+    <div class="scroll-progress-track" aria-hidden="true">
+      <div class="scroll-progress-fill" style="width: {scrollProgress}%"></div>
+    </div>
   {/if}
 
-  <div class="main-area">
+  <div class="main-area" bind:this={mainAreaEl}>
     <!-- Left sidebar: file tree OR find-in-folder -->
     {#if $settings.sidebarVisible && !$settings.zenMode}
       {#if showFindInFolder}
         <FindInFolder
           visible={true}
           folderPath={$workspace.folderPath}
+          width={$settings.sidebarWidth}
           onopen={async (d) => {
             await handleOpenFile(d.path);
             jumpToLine(d.line);
@@ -575,15 +1556,35 @@
         />
       {:else}
         <Sidebar
+          bind:this={sidebarRef}
           folderPath={$workspace.folderPath}
           entries={$workspace.entries}
           loading={$workspace.loading}
           activeFilePath={activeTab?.filePath ?? null}
           {recentFiles}
+          width={$settings.sidebarWidth}
           onopenFile={(d) => handleOpenFile(d.path)}
           onopenFolder={handleOpenFolder}
+          onswitchWorkspace={(p) => openWorkspaceFolder(p)}
+          onopenTemplates={() => { showTemplates = true; }}
+          onopenTrash={() => { showTrash = true; }}
+          oncreateFile={handleCreateFile}
+          oncreateFolder={handleCreateFolder}
+          onrenameEntry={handleRenameEntry}
+          onmoveEntry={handleMoveEntry}
+          ondeleteEntry={handleDeleteEntry}
+          onrefresh={refreshWorkspace}
         />
       {/if}
+      <button
+        class="divider sidebar-divider"
+        aria-label="Resize explorer sidebar. Use left/right arrow keys to adjust."
+        onmousedown={startSidebarDrag}
+        onkeydown={(e) => {
+          if (e.key === "ArrowLeft") settings.update(s => ({ ...s, sidebarWidth: Math.max(160, (s.sidebarWidth || 240) - 12) }));
+          if (e.key === "ArrowRight") settings.update(s => ({ ...s, sidebarWidth: Math.min(520, (s.sidebarWidth || 240) + 12) }));
+        }}
+      ></button>
     {/if}
 
     <!-- Split container -->
@@ -599,19 +1600,32 @@
           <div style="position:relative; flex:1; overflow:hidden; display:flex; flex-direction:column;">
             <FindReplace
               visible={showFind}
+              matchInfo={findMatchInfo}
               onclose={() => { showFind = false; }}
+              onqueryChange={handleQueryChange}
               onfind={handleFind}
               onreplace={handleReplace}
               onreplaceAll={handleReplaceAll}
+              onpreviewReplace={(d) => editorRef?.getReplacePreview(d) ?? []}
             />
             <EditorPane
               bind:this={editorRef}
               content={activeTab?.content ?? ""}
               settings={$settings}
               {isDark}
+              {isPlainText}
               onChange={handleContentChange}
-              onCursorChange={(l, c, sel, lines) => { cursorLine = l; cursorCol = c; selectionCount = sel; editorLineCount = lines; }}
+              onCursorChange={(l, c, sel, lines, selWords = 0) => {
+                cursorLine = l;
+                cursorCol = c;
+                selectionCount = sel;
+                selectionWords = selWords;
+                editorLineCount = lines;
+              }}
               onScroll={handleScroll}
+              onscrollProgress={(pct) => { scrollProgress = pct; }}
+              onImagePaste={handleImagePaste}
+              onAiRewrite={(sel) => openAiModal(sel)}
             />
           </div>
         </div>
@@ -636,13 +1650,82 @@
               bind:containerEl={previewRef}
               docId={activeTab.id}
               content={activeTab.content}
+              filePath={activeTab.filePath}
               previewStyle={$settings.previewStyle}
               previewWidth={$settings.previewWidth}
               customCss={$settings.customCss}
               {isDark}
+              {isPlainText}
+              oneditPlainText={() => settings.update(s => ({ ...s, viewMode: s.viewMode === "preview" ? "split" : "editor" }))}
               onjumpToLine={(d) => jumpToLine(d.line)}
+              ontoggleTask={(d) => editorRef?.toggleTaskAt(d.lineStart, d.lineEnd, d.indexInBlock, d.checked)}
+              onopenWikiLink={(d) => handleOpenWikiLink(d.target)}
+              onscrollProgress={(pct) => { scrollProgress = pct; }}
+              onpreviewScroll={handlePreviewScroll}
             />
           {/if}
+        </div>
+      {/if}
+
+      <!-- Side-by-side secondary file pane -->
+      {#if secondaryTab && !$settings.zenMode}
+        <div class="secondary-pane" role="region" aria-label="Secondary File Pane">
+          <div class="secondary-header">
+            <select
+              value={secondaryTab.id}
+              aria-label="Select document for secondary pane"
+              onchange={(e) => {
+                const id = (e.target as HTMLSelectElement).value;
+                secondaryTabId = id;
+                const found = tabs.find((t) => t.id === id);
+                if (found) secondaryEditorRef?.setContent(found.content);
+              }}
+            >
+              {#each tabs as t (t.id)}
+                <option value={t.id}>{t.title}{t.isDirty ? " •" : ""}</option>
+              {/each}
+            </select>
+            <div class="secondary-actions">
+              <button
+                type="button"
+                class:active={secondaryMode === "editor"}
+                onclick={() => { secondaryMode = "editor"; }}
+              >Edit</button>
+              <button
+                type="button"
+                class:active={secondaryMode === "preview"}
+                onclick={() => { secondaryMode = "preview"; }}
+              >Preview</button>
+              <button type="button" title="Close split pane" aria-label="Close split pane" onclick={() => { secondaryTabId = null; }}>×</button>
+            </div>
+          </div>
+          <div class="secondary-body">
+            {#if secondaryMode === "editor"}
+              <EditorPane
+                bind:this={secondaryEditorRef}
+                content={secondaryTab.content}
+                settings={$settings}
+                {isDark}
+                onChange={(txt) => {
+                  tabsStore.updateContent(secondaryTab.id, txt);
+                  if (secondaryTab.id === activeId) editorRef?.setContent(txt);
+                  queueSessionSave();
+                }}
+                onCursorChange={() => {}}
+              />
+            {:else}
+              <PreviewPane
+                docId={`sec-${secondaryTab.id}`}
+                content={secondaryTab.content}
+                filePath={secondaryTab.filePath}
+                previewStyle={$settings.previewStyle}
+                previewWidth={$settings.previewWidth}
+                customCss={$settings.customCss}
+                {isDark}
+                onopenWikiLink={(d) => handleOpenWikiLink(d.target)}
+              />
+            {/if}
+          </div>
         </div>
       {/if}
 
@@ -652,12 +1735,29 @@
           content={activeTab?.content ?? ""}
           {cursorLine}
           onjump={(d) => jumpToLine(d.line)}
+          onreorderSection={handleReorderOutlineSection}
+        />
+      {/if}
+
+      <!-- Backlinks & Tags panel -->
+      {#if showKnowledge && !$settings.zenMode}
+        <KnowledgePanel
+          activeFilePath={activeTab?.filePath ?? null}
+          activeTitle={activeTab?.title ?? "Untitled"}
+          activeContent={activeTab?.content ?? ""}
+          onopenFile={async (d) => {
+            await handleOpenFile(d.path);
+            if (d.line !== undefined) jumpToLine(d.line);
+          }}
+          onopenWikiLink={handleOpenWikiLink}
+          onrefreshIndex={() => workspaceIndex.refresh($workspace.folderPath)}
         />
       {/if}
     </div>
   </div>
 
   {#if !$settings.zenMode}
+    {@const pomoDisplay = pomoRunning || pomoSecondsLeft < 25 * 60 ? `${String(Math.floor(pomoSecondsLeft / 60)).padStart(2, "0")}:${String(pomoSecondsLeft % 60).padStart(2, "0")}` : null}
     <StatusBar
       line={cursorLine}
       col={cursorCol}
@@ -665,19 +1765,29 @@
       {charCount}
       {lineCount}
       {selectionCount}
+      {selectionWords}
+      docWordGoal={$settings.docWordGoal}
+      {pomoDisplay}
       {saveStatus}
       filePath={activeTab?.filePath ?? null}
+      {isPlainText}
+      onSwitchToEdit={() => {
+        if ($settings.viewMode === "preview") settings.update(s => ({ ...s, viewMode: "split" }));
+      }}
+      onOpenStats={() => { showWritingStats = true; }}
     />
   {/if}
   {#if isFileDragOver}
     <div class="drop-overlay" aria-hidden="true">
-      <div class="drop-box">Drop Markdown file to open</div>
+      <div class="drop-box">Drop Markdown or image file</div>
     </div>
   {/if}
 </div>
 
+<ToastContainer />
+
 <!-- Overlays -->
-<SettingsPanel visible={showSettings} onclose={() => { showSettings = false; }} />
+<SettingsPanel visible={showSettings} onclose={() => { showSettings = false; }} onopenAbout={() => { showAbout = true; }} />
 <AboutDialog visible={showAbout} onclose={() => { showAbout = false; }} />
 
 <CommandPalette
@@ -693,6 +1803,138 @@
   onclose={() => { showQuickOpen = false; }}
 />
 
+<TemplateModal
+  visible={showTemplates}
+  onselect={handleOpenTemplate}
+  onclose={() => { showTemplates = false; }}
+/>
+
+<PrintDialog
+  visible={showPrintDialog}
+  docTitle={activeTab?.title ?? "Untitled"}
+  onprint={executePrint}
+  onclose={() => { showPrintDialog = false; }}
+/>
+
+<HistoryModal
+  visible={showHistory}
+  filePath={activeTab?.filePath ?? null}
+  currentContent={activeTab?.content ?? ""}
+  onrestore={(restored) => {
+    if (!activeId) return;
+    tabsStore.updateContent(activeId, restored);
+    editorRef?.setContent(restored);
+    saveStatus = "unsaved";
+    toast.success("Restored snapshot to editor buffer");
+  }}
+  onclose={() => { showHistory = false; }}
+/>
+
+<GitPanel
+  visible={showGit}
+  folderPath={$workspace.folderPath}
+  onopenFile={(path) => { handleOpenFile(path); showGit = false; }}
+  onclose={() => { showGit = false; }}
+/>
+
+<PresentationModal
+  visible={showPresentation}
+  content={activeTab?.content ?? ""}
+  filePath={activeTab?.filePath ?? null}
+  {isDark}
+  onclose={() => { showPresentation = false; }}
+/>
+
+<TableEditorModal
+  visible={showTableEditor}
+  initialTable={tableEditorData}
+  onapply={(md, range) => {
+    if (range) editorRef?.replaceRange(range.from, range.to, md);
+    else editorRef?.insertText(`\n${md}\n`);
+  }}
+  onclose={() => { showTableEditor = false; }}
+/>
+
+<UndoTimelineModal
+  visible={showUndoTimeline}
+  checkpoints={undoCheckpointsMap.get(activeId) ?? []}
+  onrestore={(restored) => {
+    if (!activeId) return;
+    tabsStore.updateContent(activeId, restored);
+    editorRef?.setContent(restored);
+    saveStatus = "unsaved";
+    toast.success("Restored session checkpoint");
+  }}
+  onclose={() => { showUndoTimeline = false; }}
+/>
+
+<TrashModal
+  visible={showTrash}
+  onrestored={() => refreshWorkspace()}
+  onclose={() => { showTrash = false; }}
+/>
+
+<GraphModal
+  visible={showGraph}
+  activeFilePath={activeTab?.filePath ?? null}
+  onopenFile={(path) => handleOpenFile(path)}
+  onclose={() => { showGraph = false; }}
+/>
+
+<CalendarModal
+  visible={showCalendar}
+  onopenDaily={handleOpenDailyNote}
+  onclose={() => { showCalendar = false; }}
+/>
+
+<WritingStatsModal
+  visible={showWritingStats}
+  content={activeTab?.content ?? ""}
+  {wordCount}
+  {pomoRunning}
+  {pomoSecondsLeft}
+  {pomoMode}
+  onStartPomo={startPomodoro}
+  onPausePomo={() => { pomoRunning = false; }}
+  onResetPomo={() => { pomoRunning = false; pomoMode = "work"; pomoSecondsLeft = 25 * 60; }}
+  onclose={() => { showWritingStats = false; }}
+/>
+
+<EncryptModal
+  visible={showEncrypt}
+  mode={encryptMode}
+  content={activeTab?.content ?? ""}
+  oncomplete={(out) => {
+    if (!activeId) return;
+    tabsStore.updateContent(activeId, out);
+    editorRef?.setContent(out);
+    saveStatus = "unsaved";
+  }}
+  onclose={() => { showEncrypt = false; }}
+/>
+
+<AiAssistantModal
+  visible={showAi}
+  sourceText={aiSourceText}
+  hasSelection={aiHasSelection}
+  onapply={(text, mode) => {
+    if (mode === "replace-selection") editorRef?.replaceSelection(text);
+    else if (mode === "insert") editorRef?.insertText(text);
+    else if (activeId) {
+      tabsStore.updateContent(activeId, text);
+      editorRef?.setContent(text);
+    }
+  }}
+  onclose={() => { showAi = false; }}
+/>
+
+<PluginManagerModal
+  visible={showPlugins}
+  onrunPlugin={handleRunPlugin}
+  onclose={() => { showPlugins = false; }}
+/>
+{/if}
+
 <style>
   .app {
     display: flex;
@@ -702,6 +1944,44 @@
     overflow: hidden;
     background: var(--color-bg);
     color: var(--color-text);
+  }
+
+  .mini-window {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    width: 100vw;
+    overflow: hidden;
+    background: var(--color-preview-bg);
+  }
+
+  .breadcrumb-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 12px;
+    font-size: 11px;
+    color: var(--color-muted);
+    background: var(--color-surface);
+    border-bottom: 1px solid var(--color-border-subtle);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .bc-sep { opacity: 0.55; }
+  .bc-file { color: var(--color-text-secondary); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+
+  .scroll-progress-track {
+    height: 2px;
+    width: 100%;
+    background: transparent;
+    flex-shrink: 0;
+  }
+
+  .scroll-progress-fill {
+    height: 100%;
+    background: var(--color-accent);
+    transition: width 80ms linear;
   }
 
   .main-area { display: flex; flex: 1; overflow: hidden; }
@@ -714,6 +1994,66 @@
     overflow: hidden;
     min-width: 0;
     position: relative;
+  }
+
+  .secondary-pane {
+    flex: 42;
+    min-width: 240px;
+    border-left: 1px solid var(--color-border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--color-bg);
+  }
+
+  .secondary-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 10px;
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-toolbar-bg);
+  }
+
+  .secondary-header select {
+    flex: 1;
+    min-width: 0;
+    padding: 3px 6px;
+    border: 1px solid var(--color-border);
+    border-radius: 5px;
+    background: var(--color-input-bg);
+    color: var(--color-text);
+    font-size: 12px;
+  }
+
+  .secondary-actions {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .secondary-actions button {
+    padding: 2px 7px;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    background: var(--color-surface);
+    color: var(--color-muted);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .secondary-actions button.active {
+    background: var(--color-accent-subtle);
+    color: var(--color-accent);
+    border-color: var(--color-accent);
+  }
+
+  .secondary-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
 
   .divider {
@@ -755,5 +2095,30 @@
     font-size: 15px;
     font-weight: 600;
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  }
+
+  @media print {
+    :global(.toolbar),
+    :global(.tab-bar),
+    :global(.sidebar),
+    :global(.status-bar),
+    :global(.find-panel),
+    :global(.outline-sidebar),
+    :global(.knowledge-panel),
+    .secondary-pane,
+    .divider,
+    .editor-area {
+      display: none !important;
+    }
+
+    .app,
+    .main-area,
+    .split-container,
+    .preview-area {
+      display: block !important;
+      height: auto !important;
+      width: 100% !important;
+      overflow: visible !important;
+    }
   }
 </style>

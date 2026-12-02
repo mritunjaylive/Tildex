@@ -69,9 +69,11 @@
       {#each filtered as cmd, i (cmd.id)}
         <li
           role="option"
+          tabindex="-1"
           aria-selected={i === selectedIdx}
           class:selected={i === selectedIdx}
           onclick={() => { cmd.action(); onclose?.(); }}
+          onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { cmd.action(); onclose?.(); } }}
         >
           <span class="cmd-label">{cmd.label}</span>
           {#if cmd.shortcut}

@@ -10,11 +10,12 @@
   interface Props {
     visible?: boolean;
     folderPath?: string | null;
+    width?: number;
     onopen?: (detail: { path: string; line: number }) => void;
     onclose?: () => void;
   }
 
-  let { visible = false, folderPath = null, onopen, onclose }: Props = $props();
+  let { visible = false, folderPath = null, width = 260, onopen, onclose }: Props = $props();
 
   let query = $state("");
   let caseSensitive = $state(false);
@@ -71,7 +72,7 @@
 </script>
 
 {#if visible}
-  <div class="find-folder" aria-label="Find in folder">
+  <div class="find-folder" style="width: {width}px" aria-label="Find in folder">
     <div class="header">
       <span class="title">Search in folder</span>
       <button onclick={onclose} aria-label="Close">✕</button>
@@ -146,10 +147,10 @@
     display: flex;
     flex-direction: column;
     background: var(--color-sidebar-bg, #f7f7f7);
-    border-right: 1px solid var(--color-border, #ddd);
-    width: 280px;
-    min-width: 200px;
-    max-width: 400px;
+    border-right: none;
+    width: 260px;
+    min-width: 160px;
+    max-width: 520px;
     overflow: hidden;
     flex-shrink: 0;
     font-size: 13px;

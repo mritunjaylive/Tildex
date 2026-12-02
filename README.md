@@ -1,185 +1,119 @@
 # Tildex
 
-A fast, distraction-free, **fully offline** Markdown editor and viewer for Windows.
+A fast, distraction-free, **fully offline** Markdown & plain-text studio for Windows.
 
 Built with **Tauri 2** (Rust + WebView2) · **Svelte 5** · **TypeScript** · **CodeMirror 6**.
+
+> **Made with ❤️ by Mritunjay Pandey** · Contact: [mritunjay@mritunjaylive.in](mailto:mritunjay@mritunjaylive.in)
+>
+> 📖 **[User Guide](USER_GUIDE.md)** · ✨ **[Sample Markdown & Embed Showcase](SAMPLE_MARKDOWN_SHOWCASE.md)**
+
+---
+
+## Download & Install
+
+Pre-built Windows installers (`.exe` NSIS setup & `.msi`) are automatically published to [**GitHub Releases**](https://github.com/mritunjaylive/Tildex/releases/latest) on every push to `main`:
+
+- **Windows NSIS Installer:** `Tildex_*_x64-setup.exe` (includes `"Open with Tildex"` Explorer context menu for `.md`, `.markdown`, `.mdown`, and `.txt`)
+- **Windows MSI Installer:** `Tildex_*_x64_en-US.msi`
+- **In-App Updater:** Open **Help → About Tildex** (or the `i` icon) and click **Check for Updates** to check GitHub Releases and download/launch the latest installer directly.
 
 ---
 
 ## Features
 
-### Editor
-- **JetBrains Mono** bundled offline (`@fontsource-variable/jetbrains-mono`) with optional font ligatures, or choose Cascadia Code / Fira Code / Consolas / custom font
-- High-contrast syntax highlighting schemes (**Vivid High-Contrast**, **Monokai Pro**, **Solar Amber**) with live light & true-black dark themes
-- Line numbers, word wrap, 2/4-space tabs, active-line highlight, bracket matching
-- Auto-continue lists (unordered, ordered, task lists)
-- Table helper: `Tab` moves between cells and appends new rows
-- Formatting shortcuts: bold, italic, strikethrough, link, code, headings, lists, task lists
-- Find / Replace with regex and case-sensitive options
-- Multi-cursor editing & per-tab undo/redo history
+### Interface & Navigation
+- **Integrated Title Bar** with Quick Access buttons (**Save**, **Undo**, **Redo**), draggable document title, and custom window controls
+- **MS Word / VS Code Tabbed Ribbon Menu** grouped into **Home**, **Insert**, **View**, **Tools**, **Export**, and **Help** — icon-first with hover tooltips and a 1-click toggle to expand command names **below icons**
+- **Resizable Explorer Sidebar** (`160px`–`520px`, persisted across sessions), file color labels, pinned files, drag-and-drop move, rename, and Trash recovery
+- **Dual File Pane** for side-by-side editing/viewing, draggable/reorderable tabs, and session restore
+- **6 UI Themes** (Light, True-Black Dark `#080808`, Sepia, High Contrast, System) + custom accent colors and zoom
 
-### Preview
-- CommonMark + GFM: tables, task lists, strikethrough, autolinks, footnotes
-- Syntax-highlighted code blocks (Rust-side via **syntect**)
-- **KaTeX** math: `$...$` inline and `$$...$$` block (lazy-loaded)
-- **Mermaid** diagrams (lazy-loaded, theme-aware SVG cache)
-- YAML front matter rendered as a metadata table
-- `requestAnimationFrame`-throttled scroll sync + click-to-jump to source line
+### Editor & Plain Text (`.txt`)
+- **Markdown & `.txt` detection**: Plain-text (`.txt`) files open with dedicated plain-text editing, `TXT` explorer badges, a status bar indicator, and optional Markdown preview toggle
+- **JetBrains Mono** bundled offline (`@fontsource-variable/jetbrains-mono`) with ligatures, Cascadia Code / Fira Code / Consolas / Inter presets
+- **Syntax Schemes**: Vivid High-Contrast, Monokai Pro, Solar Amber
+- **Keymaps**: Default, **Vim**, and **Emacs** modes
+- Typewriter scrolling, Focus Mode (paragraph/sentence dimming), WYSIWYG-lite Live Preview, Spell Check, Slash Commands (`/`), Snippets, and Find/Replace (`Ctrl+F`)
 
-### View modes & UI
-- **Inter** UI font bundled offline (`@fontsource-variable/inter`)
-- True-black dark mode (`#080808`), clean light mode, or follow OS theme
-- Customizable UI accent color (presets + custom color picker), UI density (`comfortable` / `compact`), UI font size, preview style (`github` / `serif`), and preview reading width
-- Editor only · Split (side-by-side) · Preview only — cycle with **Ctrl+E**
-- Resizable split divider (drag or arrow keys)
-- Zen mode (**F11**)
+### Preview, Math, Diagrams & Print/PDF
+- CommonMark + GFM: tables, interactive task checkboxes (`- [ ]` / `- [x]`), strikethrough, highlight (`==text==`), superscript/subscript, footnotes, definitions, collapsibles (`::: details`), and `[[TOC]]`
+- **GitHub Callouts** (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`)
+- **Syntax-highlighted code blocks** rendered in Rust via **syntect** with language header & Copy button
+- **KaTeX math** (`$...$` inline and `$$...$$` block) + **Mermaid diagrams** (auto-switches to light theme on white-paper PDF export)
+- **Bidirectional Scroll Sync** between Editor and Preview with an instant **Sync: On/Off** toggle in the Ribbon, Settings, and Command Palette
+- **Multi-page Print & Save as PDF** with clean top/bottom margins, optional browser URL/date footer suppression, and light-paper mode
+- **Presentation Mode** (`---` slide decks) with Auto-Fit scaling and Scroll toggle
 
-### Files & Windows Integration
-- Native open / save / save-as dialogs + drag-and-drop file opening
-- **"Open with Tildex" Windows Explorer context menu** for `.md`, `.markdown`, and `.mdown` files (registered automatically by the NSIS installer and toggleable live in Settings or Command Palette)
-- Nested directory explorer sidebar with active-file highlight
-- Draggable/reorderable tabs with dirty indicators and unsaved-changes confirmation on close
-- Atomic file writes & 2-second crash recovery files (`.tildex_recovery_*.md`)
-- Multi-file external change watcher
-- Session restore & Recent Files list (Command Palette + Sidebar empty state)
-- Command-line open: `Tildex.exe file.md`
-
-### Export & Search
-- **HTML export**: standalone offline HTML with embedded CSS
-- **PDF export**: native print-to-PDF (`Ctrl+P` print flow / toolbar print button)
-- **Find in folder**: fast workspace search across `.md`, `.markdown`, and `.mdown` files via ripgrep internals (`ignore` + `grep-searcher`)
+### Productivity, Knowledge Graph & Security
+- **Knowledge Graph**, Backlinks, `#tag` discovery, and `[[wiki-link]]` hover previews
+- **Daily Notes Calendar**, **Writing Goals**, Readability metrics, and **Pomodoro Timer**
+- **Version Snapshots & Visual Undo Timeline**, plus built-in **Git** panel (status, diff, stage, commit, branch, push/pull)
+- **AES-256-GCM Note Encryption** (`.tildex-enc`) and local/OpenAI-compatible **AI Writing Assistant**
+- **Export & Import**: HTML, PDF, DOCX, EPUB, LaTeX (`.tex`), Static Site publisher, and DOCX/HTML/ENEX/TXT import
 
 ---
 
-## Keyboard shortcuts
+## Keyboard Shortcuts
 
 | Action | Shortcut |
-|--------|----------|
+|---|---|
 | Bold | `Ctrl+B` |
 | Italic | `Ctrl+I` |
 | Link | `Ctrl+K` |
-| Open file | `Ctrl+O` |
-| Save | `Ctrl+S` |
-| Save as | `Ctrl+Shift+S` |
-| New tab | `Ctrl+T` |
-| Close tab | `Ctrl+W` |
-| Quick open file | `Ctrl+P` |
+| Undo / Redo | `Ctrl+Z` / `Ctrl+Y` |
+| Open file / Quick open | `Ctrl+O` / `Ctrl+P` |
+| Save / Save as | `Ctrl+S` / `Ctrl+Shift+S` |
+| New / Close tab | `Ctrl+T` / `Ctrl+W` |
+| Find / Find in folder | `Ctrl+F` / `Ctrl+Shift+F` |
 | Command palette | `Ctrl+Shift+P` |
-| Find / Replace | `Ctrl+F` |
-| Find in folder | `Ctrl+Shift+F` |
-| Cycle view mode | `Ctrl+E` |
-| Toggle sidebar | `Ctrl+\` |
-| Zen mode | `F11` |
+| Cycle View Mode (Edit / Split / Preview) | `Ctrl+E` |
+| Toggle Sidebar | `Ctrl+\` |
+| Zen Mode | `F11` |
 | Settings | `Ctrl+Shift+,` |
 
 ---
 
-## Prerequisites
+## Prerequisites & Local Development
 
 | Tool | Version | Install |
-|------|---------|---------|
+|---|---|---|
 | **Rust + Cargo** | stable (≥ 1.77) | https://rustup.rs |
 | **Node.js** | LTS (≥ 20) | https://nodejs.org |
-| **WebView2 runtime** | any | Pre-installed on Windows 11; [download](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) for Windows 10 |
-
----
-
-## Getting started
+| **WebView2 Runtime** | any | Pre-installed on Windows 11 ([download](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)) |
 
 ```powershell
-# 1. Enter the app directory and install JS dependencies
+# 1. Install dependencies
 cd mdedit
 npm install
 
-# 2. Run in dev mode (opens window with hot reload)
+# 2. Run in dev mode
 npm run tauri dev
 
-# 3. Build release installer & portable executable
-npm run tauri build
+# 3. Build Windows installers (.exe & .msi)
+npx tauri build --bundles nsis,msi
 ```
 
-The release build produces:
-- `mdedit/src-tauri/target/release/bundle/nsis/Tildex_1.0.0_x64-setup.exe` — NSIS installer (adds `"Open with Tildex"` context menu)
-- `mdedit/src-tauri/target/release/bundle/msi/Tildex_1.0.0_x64_en-US.msi` — MSI installer
-- `mdedit/src-tauri/target/release/Tildex.exe` — portable executable
+Release artifacts are written to:
+- `mdedit/src-tauri/target/release/bundle/nsis/Tildex_1.0.0_x64-setup.exe`
+- `mdedit/src-tauri/target/release/bundle/msi/Tildex_1.0.0_x64_en-US.msi`
+- `mdedit/src-tauri/target/release/Tildex.exe`
 
 ---
 
-## Project structure
-
-```
-├── README.md
-└── mdedit/
-    ├── public/                       # Web favicon (favicon.svg)
-    ├── src/                          # Svelte 5 frontend
-    │   ├── lib/
-    │   │   ├── editor/               # CodeMirror 6 setup, syntax schemes, keymaps, lists
-    │   │   ├── preview/              # Block renderer, DOM patcher, math, mermaid, scroll sync
-    │   │   ├── stores/               # Tabs, settings, workspace, session
-    │   │   └── components/           # Toolbar, TabBar, Sidebar, EditorPane, PreviewPane, Modals
-    │   ├── styles/                   # Design tokens, global CSS, print stylesheet
-    │   ├── App.svelte                # Root component
-    │   └── main.ts
-    ├── src-tauri/                    # Rust backend (Tauri 2)
-    │   ├── icons/                    # Generated app icons (ICO, ICNS, PNG, Store logos)
-    │   ├── nsis/hooks.nsh            # NSIS install/uninstall context menu hooks
-    │   └── src/
-    │       ├── render/               # pulldown-cmark parser, block cache, ammonia, syntect
-    │       ├── fs/                   # Atomic I/O, recovery, recent files, multi-file watcher
-    │       ├── search/               # Find-in-folder (ripgrep internals)
-    │       ├── export/               # Standalone HTML export, embedded CSS
-    │       ├── os.rs                 # Windows Explorer "Open with Tildex" context menu
-    │       ├── lib.rs                # Tauri setup, startup CLI/context-menu file handling
-    │       └── main.rs
-    └── tests/
-        ├── fixtures/basic.md
-        └── patcher.test.ts           # Vitest DOM patcher unit tests
-```
-
----
-
-## Running tests
+## Running Tests
 
 ```powershell
-# Type & Svelte check
-npm run check
-
-# Frontend unit tests
+cd mdedit
+npx svelte-check --tsconfig ./tsconfig.json --threshold error
 npm test
-
-# Rust unit tests
 cd src-tauri
 cargo test --lib
 ```
 
 ---
 
-## Architecture
+## Author & License
 
-```
-┌────────── WebView (Svelte 5 UI) ────────────────────┐
-│  CodeMirror 6  ──text diff──►  IPC (Tauri commands) │
-│  Preview DOM   ◄──HTML blocks──  IPC                │
-│  KaTeX / Mermaid (lazy, frontend)                   │
-└──────────────────────┬──────────────────────────────┘
-                       │
-┌──────────────────────▼──────────────────────────────┐
-│ Rust core (src-tauri)                               │
-│  • pulldown-cmark + async spawn_blocking renderer   │
-│  • Block cache: direct block diffing                │
-│  • ammonia: XSS-safe HTML sanitization              │
-│  • syntect: syntax highlighting                     │
-│  • fs: atomic writes, 2s recovery, multi-watcher    │
-│  • os: Windows Explorer context menu registration   │
-│  • ignore + grep-searcher: find-in-folder           │
-└─────────────────────────────────────────────────────┘
-```
-
-**Render flow:**
-keystroke → CodeMirror → debounce 30ms → async Rust (`spawn_blocking`) parses changed blocks only → ammonia sanitize → HTML patch → preview DOM → KaTeX/Mermaid post-process
-
----
-
-## License
-
-MIT
+- **Creator:** Mritunjay Pandey ([mritunjay@mritunjaylive.in](mailto:mritunjay@mritunjaylive.in))
+- **License:** MIT

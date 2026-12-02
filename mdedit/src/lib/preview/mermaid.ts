@@ -54,6 +54,7 @@ export async function renderMermaid(container: HTMLElement, isDark: boolean): Pr
     if (svgCache.has(cacheKey)) {
       const wrapper = document.createElement("div");
       wrapper.className = "mermaid-diagram";
+      wrapper.dataset.mermaidSource = source;
       wrapper.innerHTML = svgCache.get(cacheKey)!;
       el.closest("pre")?.replaceWith(wrapper) ?? el.replaceWith(wrapper);
       continue;
@@ -65,6 +66,7 @@ export async function renderMermaid(container: HTMLElement, isDark: boolean): Pr
       svgCache.set(cacheKey, svg);
       const wrapper = document.createElement("div");
       wrapper.className = "mermaid-diagram";
+      wrapper.dataset.mermaidSource = source;
       wrapper.innerHTML = svg;
       el.closest("pre")?.replaceWith(wrapper) ?? el.replaceWith(wrapper);
     } catch (e) {
@@ -72,6 +74,36 @@ export async function renderMermaid(container: HTMLElement, isDark: boolean): Pr
       err.className = "mermaid-error";
       err.textContent = `Mermaid error: ${e}`;
       el.closest("pre")?.replaceWith(err) ?? el.replaceWith(err);
+    }
+  }
+}
+
+/**
+ * Re-render already-mounted `.mermaid-diagram` elements in a specific theme (e.g. light paper for print).
+ */
+export async function rethemeMermaid(container: HTMLElement, isDark: boolean): Promise<void> {
+  const diagrams = container.querySelectorAll<HTMLElement>(".mermaid-diagram[data-mermaid-source]");
+  if (diagrams.length === 0) return;
+
+  const theme = isDark ? "dark" : "default";
+  await ensureMermaid(theme);
+  if (!mermaidApi) return;
+
+  for (const wrapper of diagrams) {
+    const source = wrapper.dataset.mermaidSource;
+    if (!source) continue;
+    const cacheKey = `${theme}::${source}`;
+    if (svgCache.has(cacheKey)) {
+      wrapper.innerHTML = svgCache.get(cacheKey)!;
+      continue;
+    }
+    try {
+      const id = `mermaid-${++diagramCounter}`;
+      const { svg } = await mermaidApi.default.render(id, source);
+      svgCache.set(cacheKey, svg);
+      wrapper.innerHTML = svg;
+    } catch {
+      // Preserve previous diagram on transient error
     }
   }
 }

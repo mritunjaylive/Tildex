@@ -41,6 +41,39 @@ function createTabsStore() {
       return tab;
     },
 
+    /** Open starter / template content cleanly without flagging dirty until edited */
+    openTemplate(title: string, content: string, replaceEmptyUntitled = false) {
+      const current = get({ subscribe });
+      const activeId = get(activeTabId);
+      if (
+        replaceEmptyUntitled &&
+        current.length === 1 &&
+        !current[0].filePath &&
+        !current[0].content &&
+        current[0].id === activeId
+      ) {
+        const updatedTab: Tab = {
+          ...current[0],
+          title,
+          content,
+          savedContent: content,
+          isDirty: false,
+        };
+        set([updatedTab]);
+        return updatedTab;
+      }
+
+      const tab = makeTab({
+        title,
+        content,
+        savedContent: content,
+        isDirty: false,
+      });
+      update((tabs) => [...tabs, tab]);
+      activeTabId.set(tab.id);
+      return tab;
+    },
+
     /** Open a file in a tab (or switch to existing tab for this file) */
     openFile(filePath: string, content: string) {
       let existing: Tab | undefined;
@@ -114,6 +147,56 @@ function createTabsStore() {
           };
         })
       );
+    },
+
+    /** Update tab filePath(s) when a file or directory is renamed */
+    renamePath(oldPath: string, newPath: string, isDir: boolean) {
+      update((tabs) =>
+        tabs.map((t) => {
+          if (!t.filePath) return t;
+          if (!isDir && t.filePath === oldPath) {
+            const title = newPath.split(/[\\/]/).pop() ?? newPath;
+            return { ...t, filePath: newPath, title };
+          }
+          if (isDir) {
+            const normOld = oldPath.replace(/[\\/]+$/, "");
+            const prefixSlash = normOld + "/";
+            const prefixBack = normOld + "\\";
+            if (t.filePath.startsWith(prefixSlash) || t.filePath.startsWith(prefixBack)) {
+              const updated = newPath.replace(/[\\/]+$/, "") + t.filePath.slice(normOld.length);
+              const title = updated.split(/[\\/]/).pop() ?? updated;
+              return { ...t, filePath: updated, title };
+            }
+          }
+          return t;
+        })
+      );
+    },
+
+    /** Handle a deleted file or directory on open tabs */
+    handleDeletedPath(targetPath: string, isDir: boolean) {
+      const currentTabs = get({ subscribe });
+      const matches = (fp: string | null) => {
+        if (!fp) return false;
+        if (!isDir) return fp === targetPath;
+        const norm = targetPath.replace(/[\\/]+$/, "");
+        return fp === norm || fp.startsWith(norm + "/") || fp.startsWith(norm + "\\");
+      };
+
+      const toClose: string[] = [];
+      update((tabs) =>
+        tabs.map((t) => {
+          if (!matches(t.filePath)) return t;
+          if (!t.isDirty) {
+            toClose.push(t.id);
+            return t;
+          }
+          return { ...t, filePath: null, isDirty: true };
+        })
+      );
+      for (const id of toClose) {
+        this.closeTab(id);
+      }
     },
 
     /** Close a tab */

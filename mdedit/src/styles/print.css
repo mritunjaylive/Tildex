@@ -1,46 +1,83 @@
-/* Print stylesheet — used when Ctrl+P / PDF export is triggered */
+/* Print stylesheet — ensures clean multi-page pagination and removes app chrome */
 @media print {
-  .toolbar, .tab-bar, .status-bar, .sidebar,
-  .find-replace, .find-folder, .settings-panel,
-  .command-palette, .quick-open, .divider,
-  .outline {
+  html,
+  body,
+  #app,
+  .app,
+  .main-area,
+  .split-container,
+  .preview-area,
+  .preview-pane,
+  .preview-content {
+    display: block !important;
+    position: static !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    width: 100% !important;
+    overflow: visible !important;
+    flex: none !important;
+    zoom: 1 !important;
+  }
+
+  .toolbar,
+  .ribbon-shell,
+  .tab-bar,
+  .breadcrumb-bar,
+  .scroll-progress-track,
+  .status-bar,
+  .sidebar,
+  .outline,
+  .knowledge-panel,
+  .secondary-pane,
+  .find-replace,
+  .find-folder,
+  .settings-panel,
+  .command-palette,
+  .quick-open,
+  .divider,
+  .sidebar-divider,
+  .editor-area,
+  .toast-container,
+  .heading-anchor,
+  .code-copy-btn {
     display: none !important;
-  }
-
-  .app {
-    height: auto;
-    overflow: visible;
-  }
-
-  .main-area, .split-container {
-    overflow: visible;
-    height: auto;
-  }
-
-  .editor-area {
-    display: none !important;
-  }
-
-  .preview-area {
-    flex: 1 !important;
-    overflow: visible;
   }
 
   .preview-pane {
-    overflow: visible;
-    padding: 0;
+    padding: 0 !important;
+    margin: 0 !important;
   }
 
   .preview-content {
-    padding: 0;
-    font-size: 12pt;
+    padding: 0 !important;
+    max-width: none !important;
     line-height: 1.6;
-    color: #000;
   }
 
-  .preview-content a { color: #000; }
-  .preview-content pre { white-space: pre-wrap; }
-  .preview-content img { max-width: 100%; page-break-inside: avoid; }
-  .preview-content h1, .preview-content h2, .preview-content h3 { page-break-after: avoid; }
-  .preview-content table { page-break-inside: avoid; }
+  .preview-content pre,
+  .preview-content .code-block-wrapper {
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+    overflow: visible !important;
+    break-inside: avoid;
+  }
+
+  .preview-content img {
+    max-width: 100%;
+    break-inside: avoid;
+  }
+
+  .preview-content h1,
+  .preview-content h2,
+  .preview-content h3,
+  .preview-content h4 {
+    break-after: avoid;
+  }
+
+  .preview-content .callout,
+  .preview-content blockquote,
+  .preview-content tr {
+    break-inside: avoid;
+  }
 }
