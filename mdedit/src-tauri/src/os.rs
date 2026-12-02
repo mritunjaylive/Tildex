@@ -171,6 +171,52 @@ fn is_newer_version(current: &str, candidate: &str) -> bool {
     }
 }
 
+fn extract_commit_from_release(release_name: &str, release_body: &str) -> Option<String> {
+    for hay in [release_name, release_body] {
+        if let Some(idx) = hay.find("[sha:") {
+            let after = &hay[idx + 5..];
+            if let Some(end) = after.find(']') {
+                let sha = after[..end].trim();
+                if sha.len() >= 7 && sha.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Some(sha[..7].to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn evaluate_update_status(
+    current_version: &str,
+    latest_version: &str,
+    tag_name: &str,
+    has_installer: bool,
+    current_commit: &str,
+    release_commit: Option<&str>,
+) -> (bool, String) {
+    let semver_newer = is_newer_version(current_version, latest_version);
+    if semver_newer && has_installer {
+        return (true, format!("Update available: v{latest_version}"));
+    }
+    if semver_newer {
+        return (true, format!("Update available: v{latest_version} (view on GitHub)"));
+    }
+
+    let is_rolling_latest = tag_name.eq_ignore_ascii_case("latest");
+    if is_rolling_latest && has_installer && !current_commit.is_empty() {
+        if let Some(rc) = release_commit {
+            if !rc.eq_ignore_ascii_case(current_commit) {
+                return (
+                    true,
+                    format!("Newer build available on GitHub (v{latest_version} · {rc})."),
+                );
+            }
+        }
+    }
+
+    (false, format!("You are on the latest version (v{current_version})."))
+}
+
 /// Check GitHub Releases (`mritunjaylive/Tildex`) for the latest Windows distribution.
 #[command]
 pub async fn check_github_update(current_version: String) -> Result<UpdateCheckResult, String> {
@@ -219,6 +265,7 @@ pub async fn check_github_update(current_version: String) -> Result<UpdateCheckR
 
         let tag_name = release["tag_name"].as_str().unwrap_or("").to_string();
         let release_name = release["name"].as_str().unwrap_or(&tag_name).to_string();
+        let release_body = release["body"].as_str().unwrap_or("");
         let release_url = release["html_url"]
             .as_str()
             .unwrap_or("https://github.com/mritunjaylive/Tildex/releases")
@@ -256,23 +303,16 @@ pub async fn check_github_update(current_version: String) -> Result<UpdateCheckR
             .or(asset_ver)
             .unwrap_or_else(|| current_version.clone());
 
-        let semver_newer = is_newer_version(&current_version, &latest_version);
-        let is_rolling_latest = tag_name.eq_ignore_ascii_case("latest");
-        let has_installer = chosen.is_some();
-        let has_update = semver_newer || (is_rolling_latest && has_installer);
-
-        let message = if semver_newer {
-            format!("Update available: v{latest_version}")
-        } else if is_rolling_latest && has_installer {
-            let date_short = published_at.get(..10).unwrap_or(&published_at);
-            if date_short.is_empty() {
-                format!("Latest GitHub build available (v{latest_version}).")
-            } else {
-                format!("Latest GitHub build available (v{latest_version}, {date_short}).")
-            }
-        } else {
-            format!("You are on the latest version (v{current_version}).")
-        };
+        let current_commit = option_env!("TILDEX_GIT_COMMIT").unwrap_or("");
+        let release_commit = extract_commit_from_release(&release_name, release_body);
+        let (has_update, message) = evaluate_update_status(
+            &current_version,
+            &latest_version,
+            &tag_name,
+            chosen.is_some(),
+            current_commit,
+            release_commit.as_deref(),
+        );
 
         Ok(UpdateCheckResult {
             has_update,
@@ -379,5 +419,33 @@ mod tests {
             extract_version_from_asset_name("Tildex_1.2.3_x64-setup.exe"),
             Some("1.2.3".to_string())
         );
+        assert_eq!(
+            extract_commit_from_release("Tildex v1.0.0 [sha:e8eec21]", ""),
+            Some("e8eec21".to_string())
+        );
+
+        let (up_same, _) = evaluate_update_status(
+            "1.0.0",
+            "1.0.0",
+            "latest",
+            true,
+            "e8eec21",
+            Some("e8eec21"),
+        );
+        assert!(!up_same, "same version & same commit must not report update");
+
+        let (up_no_sha, _) =
+            evaluate_update_status("1.0.0", "1.0.0", "latest", true, "e8eec21", None);
+        assert!(!up_no_sha, "same version with no commit marker must not report update");
+
+        let (up_new_sha, _) = evaluate_update_status(
+            "1.0.0",
+            "1.0.0",
+            "latest",
+            true,
+            "e8eec21",
+            Some("abc1234"),
+        );
+        assert!(up_new_sha, "rolling latest with newer commit sha should offer update");
     }
 }

@@ -59,18 +59,21 @@ jobs:
           $conf = Get-Content mdedit/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
           $ver = $conf.version
           $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "latest" }
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           Copy-Item "mdedit/src-tauri/target/release/bundle/nsis/*.exe" release-assets/ -ErrorAction SilentlyContinue
           Copy-Item "mdedit/src-tauri/target/release/bundle/msi/*.msi" release-assets/ -ErrorAction SilentlyContinue
           Copy-Item "mdedit/src-tauri/target/release/Tildex.exe" release-assets/Tildex_portable_x64.exe -ErrorAction SilentlyContinue
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Publish distribution to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: Tildex v${{ steps.meta.outputs.version }} (${{ steps.meta.outputs.tag }})
+          name: Tildex v${{ steps.meta.outputs.version }} (${{ steps.meta.outputs.tag }}) [sha:${{ steps.meta.outputs.sha }}]
+          body: "Automated Windows release for commit [sha:${{ steps.meta.outputs.sha }}]."
           generate_release_notes: true
           make_latest: true
           files: |
