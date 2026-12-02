@@ -33,8 +33,9 @@ fn run_git(repo_path: &str, args: &[&str]) -> Result<std::process::Output, Strin
 }
 
 #[command]
-pub fn git_status(repo_path: String) -> Result<GitStatusResult, String> {
-    let probe = run_git(&repo_path, &["rev-parse", "--is-inside-work-tree"]);
+pub async fn git_status(repo_path: String) -> Result<GitStatusResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let probe = run_git(&repo_path, &["rev-parse", "--is-inside-work-tree"]);
     let Ok(out) = probe else {
         return Ok(GitStatusResult {
             git_available: false,
@@ -108,6 +109,9 @@ pub fn git_status(repo_path: String) -> Result<GitStatusResult, String> {
         branch,
         entries,
     })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[command]
@@ -120,29 +124,33 @@ pub fn git_init(repo_path: String) -> Result<(), String> {
 }
 
 #[command]
-pub fn git_diff(repo_path: String, file_path: String, staged: bool) -> Result<String, String> {
-    let args: Vec<&str> = if staged {
-        vec!["diff", "--cached", "--", &file_path]
-    } else {
-        vec!["diff", "--", &file_path]
-    };
-    let out = run_git(&repo_path, &args)?;
-    let diff = String::from_utf8_lossy(&out.stdout).to_string();
-    if diff.is_empty() && !staged {
-        // Check if untracked file and preview content
-        let full = Path::new(&repo_path).join(&file_path);
-        if full.is_file() {
-            if let Ok(text) = std::fs::read_to_string(&full) {
-                let preview: Vec<String> = text
-                    .lines()
-                    .take(200)
-                    .map(|l| format!("+{l}"))
-                    .collect();
-                return Ok(format!("Untracked file: {file_path}\n{}", preview.join("\n")));
+pub async fn git_diff(repo_path: String, file_path: String, staged: bool) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let args: Vec<&str> = if staged {
+            vec!["diff", "--cached", "--", &file_path]
+        } else {
+            vec!["diff", "--", &file_path]
+        };
+        let out = run_git(&repo_path, &args)?;
+        let diff = String::from_utf8_lossy(&out.stdout).to_string();
+        if diff.is_empty() && !staged {
+            // Check if untracked file and preview content
+            let full = Path::new(&repo_path).join(&file_path);
+            if full.is_file() {
+                if let Ok(text) = std::fs::read_to_string(&full) {
+                    let preview: Vec<String> = text
+                        .lines()
+                        .take(200)
+                        .map(|l| format!("+{l}"))
+                        .collect();
+                    return Ok(format!("Untracked file: {file_path}\n{}", preview.join("\n")));
+                }
             }
         }
-    }
-    Ok(diff)
+        Ok(diff)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[command]
@@ -168,21 +176,25 @@ pub fn git_unstage(repo_path: String, path: String) -> Result<(), String> {
 }
 
 #[command]
-pub fn git_commit(repo_path: String, message: String) -> Result<String, String> {
+pub async fn git_commit(repo_path: String, message: String) -> Result<String, String> {
     if message.trim().is_empty() {
         return Err("Commit message cannot be empty".to_string());
     }
-    let out = run_git(&repo_path, &["commit", "-m", message.trim()])?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let msg = if err.is_empty() {
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
-        } else {
-            err
-        };
-        return Err(msg);
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    tokio::task::spawn_blocking(move || {
+        let out = run_git(&repo_path, &["commit", "-m", message.trim()])?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let msg = if err.is_empty() {
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            } else {
+                err
+            };
+            return Err(msg);
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[command]
@@ -198,12 +210,37 @@ pub fn git_branches(repo_path: String) -> Result<Vec<String>, String> {
         .collect())
 }
 
+pub fn validate_branch_name(branch: &str) -> Result<&str, String> {
+    let b = branch.trim();
+    if b.is_empty() {
+        return Err("Branch name cannot be empty.".to_string());
+    }
+    if b.starts_with('-') {
+        return Err("Invalid branch name: cannot start with '-'.".to_string());
+    }
+    if b.starts_with('/') || b.ends_with('/') || b.starts_with('.') || b.ends_with('.') {
+        return Err("Invalid branch name: invalid leading or trailing character.".to_string());
+    }
+    if b.ends_with(".lock") || b.contains("..") || b.contains("//") || b.contains("@{") {
+        return Err("Invalid branch name: disallowed sequence.".to_string());
+    }
+    if b.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(c, '\\' | '~' | '^' | ':' | '?' | '*' | '[')
+    }) {
+        return Err("Invalid branch name: contains disallowed characters.".to_string());
+    }
+    Ok(b)
+}
+
 #[command]
 pub fn git_checkout(repo_path: String, branch: String, create: bool) -> Result<(), String> {
+    let valid_branch = validate_branch_name(&branch)?;
     let args = if create {
-        vec!["checkout", "-b", branch.trim()]
+        vec!["checkout", "-b", valid_branch]
     } else {
-        vec!["checkout", branch.trim()]
+        vec!["checkout", valid_branch]
     };
     let out = run_git(&repo_path, &args)?;
     if !out.status.success() {
@@ -213,28 +250,57 @@ pub fn git_checkout(repo_path: String, branch: String, create: bool) -> Result<(
 }
 
 #[command]
-pub fn git_fetch(repo_path: String) -> Result<String, String> {
-    let out = run_git(&repo_path, &["fetch"])?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok("Fetched remote refs".to_string())
+pub async fn git_fetch(repo_path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let out = run_git(&repo_path, &["fetch"])?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok("Fetched remote refs".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[command]
-pub fn git_pull(repo_path: String) -> Result<String, String> {
-    let out = run_git(&repo_path, &["pull"])?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+pub async fn git_pull(repo_path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let out = run_git(&repo_path, &["pull"])?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[command]
-pub fn git_push(repo_path: String) -> Result<String, String> {
-    let out = run_git(&repo_path, &["push"])?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+pub async fn git_push(repo_path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let out = run_git(&repo_path, &["push"])?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok("Pushed commits to remote".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_branch_name() {
+        assert_eq!(validate_branch_name("main"), Ok("main"));
+        assert_eq!(validate_branch_name("  feature/ui-1.0  "), Ok("feature/ui-1.0"));
+        assert!(validate_branch_name("").is_err());
+        assert!(validate_branch_name("--upload-pack=evil").is_err());
+        assert!(validate_branch_name("-f").is_err());
+        assert!(validate_branch_name("a..b").is_err());
+        assert!(validate_branch_name("foo bar").is_err());
+        assert!(validate_branch_name("bad@{1}").is_err());
     }
-    Ok("Pushed commits to remote".to_string())
 }

@@ -258,8 +258,9 @@ pub fn export_latex(source: String, output_path: String, title: String) -> Resul
 
 /// Export Markdown to a valid OOXML Microsoft Word (.docx) document.
 #[command]
-pub fn export_docx(source: String, output_path: String, title: String) -> Result<(), String> {
-    let body_src = super::commands::strip_front_matter(&source);
+pub async fn export_docx(source: String, output_path: String, title: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let body_src = super::commands::strip_front_matter(&source);
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS);
 
@@ -345,10 +346,8 @@ pub fn export_docx(source: String, output_path: String, title: String) -> Result
                     xml_escape(&t)
                 ));
             }
-            Event::SoftBreak | Event::HardBreak => {
-                if in_para {
-                    body_xml.push_str("<w:r><w:br/></w:r>");
-                }
+            Event::SoftBreak | Event::HardBreak if in_para => {
+                body_xml.push_str("<w:r><w:br/></w:r>");
             }
             _ => {}
         }
@@ -390,14 +389,18 @@ pub fn export_docx(source: String, output_path: String, title: String) -> Result
     zip.add_entry("_rels/.rels", rels.as_bytes(), true)?;
     zip.add_entry("word/document.xml", document_xml.as_bytes(), true)?;
     zip.add_entry("docProps/core.xml", core_xml.as_bytes(), true)?;
-    stdfs::write(&output_path, &zip.finish()).map_err(|e| e.to_string())?;
+    stdfs::write(&output_path, zip.finish()).map_err(|e| e.to_string())?;
     Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Export Markdown to a valid EPUB (.epub) e-book archive.
 #[command]
-pub fn export_epub(doc_id: String, source: String, output_path: String, title: String) -> Result<(), String> {
-    let body = super::commands::render_html_body(doc_id, source)?;
+pub async fn export_epub(doc_id: String, source: String, output_path: String, title: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let body = super::commands::render_html_body(doc_id, source)?;
     let escaped_title = xml_escape(&title);
 
     let xhtml = format!(
@@ -463,14 +466,24 @@ pub fn export_epub(doc_id: String, source: String, output_path: String, title: S
     zip.add_entry("OEBPS/content.opf", opf.as_bytes(), true)?;
     zip.add_entry("OEBPS/nav.xhtml", nav.as_bytes(), true)?;
     zip.add_entry("OEBPS/chapter1.xhtml", xhtml.as_bytes(), true)?;
-    stdfs::write(&output_path, &zip.finish()).map_err(|e| e.to_string())?;
+    stdfs::write(&output_path, zip.finish()).map_err(|e| e.to_string())?;
     Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Publish an entire workspace of Markdown notes as linked static HTML pages.
 #[command]
-pub fn export_static_site(folder: String, output_dir: String, style: Option<String>) -> Result<usize, String> {
-    let md_files = crate::fs::commands::list_markdown_files(folder.clone())?;
+pub async fn export_static_site(
+    folder: String,
+    output_dir: String,
+    style: Option<String>,
+    approved: tauri::State<'_, crate::fs::commands::ApprovedPaths>,
+) -> Result<usize, String> {
+    let valid_folder = approved.validate(&folder, false)?;
+    tokio::task::spawn_blocking(move || {
+        let md_files = crate::fs::commands::collect_markdown_files(&valid_folder)?;
     let out_root = Path::new(&output_dir);
     stdfs::create_dir_all(out_root).map_err(|e| e.to_string())?;
 
@@ -479,7 +492,7 @@ pub fn export_static_site(folder: String, output_dir: String, style: Option<Stri
 
     for fp in &md_files {
         let p = Path::new(fp);
-        let rel = p.strip_prefix(&folder).unwrap_or(p);
+        let rel = p.strip_prefix(&valid_folder).unwrap_or(p);
         let html_rel = rel.with_extension("html");
         let dest = out_root.join(&html_rel);
         if let Some(parent) = dest.parent() {
@@ -514,6 +527,9 @@ pub fn export_static_site(folder: String, output_dir: String, style: Option<Stri
     );
     atomic_write(&out_root.join("index.html"), &index_html).map_err(|e| e.to_string())?;
     Ok(count)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -607,8 +623,9 @@ fn docx_xml_to_markdown(xml: &str) -> String {
 
 /// Import a DOCX, HTML, Evernote ENEX, or plain-text document as Markdown.
 #[command]
-pub fn import_document(path: String) -> Result<ImportedNote, String> {
-    let p = Path::new(&path);
+pub async fn import_document(path: String) -> Result<ImportedNote, String> {
+    tokio::task::spawn_blocking(move || {
+        let p = Path::new(&path);
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported Note").to_string();
 
@@ -645,4 +662,7 @@ pub fn import_document(path: String) -> Result<ImportedNote, String> {
         title: format!("{stem}.md"),
         markdown,
     })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

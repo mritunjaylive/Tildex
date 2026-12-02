@@ -64,6 +64,15 @@ jobs:
           Copy-Item "mdedit/src-tauri/target/release/bundle/nsis/*.exe" release-assets/ -ErrorAction SilentlyContinue
           Copy-Item "mdedit/src-tauri/target/release/bundle/msi/*.msi" release-assets/ -ErrorAction SilentlyContinue
           Copy-Item "mdedit/src-tauri/target/release/Tildex.exe" release-assets/Tildex_portable_x64.exe -ErrorAction SilentlyContinue
+          $sums = Get-ChildItem -Path "release-assets" -File | Where-Object { $_.Extension -in ".exe", ".msi" } | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          }
+          if (-not $sums) {
+            throw "No .exe or .msi release assets found to hash."
+          }
+          $sumPath = Join-Path (Resolve-Path "release-assets") "SHA256SUMS.txt"
+          [System.IO.File]::WriteAllText($sumPath, ($sums -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -79,3 +88,4 @@ jobs:
           files: |
             release-assets/*.exe
             release-assets/*.msi
+            release-assets/SHA256SUMS.txt

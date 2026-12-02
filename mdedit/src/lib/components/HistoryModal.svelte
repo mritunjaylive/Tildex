@@ -38,6 +38,7 @@
   let loading = $state(false);
   let onlyChanges = $state(false);
   let sideBySide = $state(false);
+  let diffRenderLimit = $state(400);
 
   async function loadSnapshots() {
     if (!filePath) {
@@ -63,6 +64,7 @@
   async function selectSnapshot(id: string) {
     if (!filePath) return;
     selectedId = id;
+    diffRenderLimit = 400;
     try {
       diffResult = await invoke<SnapshotDiffResult>("get_snapshot_diff", {
         filePath,
@@ -97,6 +99,7 @@
         : diffResult.diff_lines
       : []
   );
+  const visibleDiff = $derived(displayedDiff.slice(0, diffRenderLimit));
 
   function handleKeydown(e: KeyboardEvent) {
     if (visible && e.key === "Escape") {
@@ -178,7 +181,7 @@
             <div class="diff-sbs">
               <div class="sbs-col">
                 <div class="sbs-head">Snapshot</div>
-                {#each displayedDiff.filter((l) => l.kind !== "insert") as line, idx (idx)}
+                {#each visibleDiff.filter((l) => l.kind !== "insert") as line, idx (idx)}
                   <div class="diff-line {line.kind}">
                     <span class="ln">{line.old_line ?? ""}</span>
                     <span class="txt">{line.text}</span>
@@ -187,7 +190,7 @@
               </div>
               <div class="sbs-col">
                 <div class="sbs-head">Current Buffer</div>
-                {#each displayedDiff.filter((l) => l.kind !== "delete") as line, idx (idx)}
+                {#each visibleDiff.filter((l) => l.kind !== "delete") as line, idx (idx)}
                   <div class="diff-line {line.kind}">
                     <span class="ln">{line.new_line ?? ""}</span>
                     <span class="txt">{line.text}</span>
@@ -197,7 +200,7 @@
             </div>
           {:else}
             <div class="diff-lines">
-              {#each displayedDiff as line, idx (idx)}
+              {#each visibleDiff as line, idx (idx)}
                 <div class="diff-line {line.kind}">
                   <span class="ln">{line.old_line ?? ""}</span>
                   <span class="ln">{line.new_line ?? ""}</span>
@@ -206,6 +209,16 @@
                 </div>
               {/each}
             </div>
+          {/if}
+          {#if displayedDiff.length > diffRenderLimit}
+            <button
+              type="button"
+              class="btn-sec"
+              style="margin-top: 8px; align-self: flex-start;"
+              onclick={() => { diffRenderLimit += 400; }}
+            >
+              Show next 400 diff lines ({displayedDiff.length - diffRenderLimit} remaining)
+            </button>
           {/if}
         {:else}
           <p class="empty-msg">Select a snapshot to view differences against your current buffer.</p>

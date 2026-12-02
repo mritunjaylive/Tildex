@@ -170,6 +170,15 @@
     const idx = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
     return idx >= 0 ? p.slice(0, idx) : folderPath ?? ".";
   }
+
+  const DEFAULT_DIR_CAP = 200;
+  let dirRenderLimits = $state<Record<string, number>>({});
+  function getDirCap(parentDir: string): number {
+    return dirRenderLimits[parentDir] ?? DEFAULT_DIR_CAP;
+  }
+  function expandDirCap(parentDir: string) {
+    dirRenderLimits = { ...dirRenderLimits, [parentDir]: getDirCap(parentDir) + DEFAULT_DIR_CAP };
+  }
 </script>
 
 <svelte:window onclick={() => { ctxMenu = null; }} />
@@ -193,11 +202,12 @@
 {/snippet}
 
 {#snippet treeList(items: DirEntry[], depth: number, parentDir: string)}
+  {@const cap = getDirCap(parentDir)}
   <ul class="file-tree" class:nested={depth > 0} role={depth === 0 ? "tree" : "group"} aria-label={depth === 0 ? "File tree" : undefined}>
     {#if creating && creating.parentDir === parentDir}
       <li>{@render createRow(depth)}</li>
     {/if}
-    {#each items as entry (entry.path)}
+    {#each items.slice(0, cap) as entry (entry.path)}
       <li
         role="treeitem"
         aria-selected={!entry.is_dir && entry.path === activeFilePath}
@@ -292,6 +302,18 @@
         {/if}
       </li>
     {/each}
+    {#if items.length > cap}
+      <li>
+        <button
+          type="button"
+          class="tree-item file"
+          style="padding-left: {depth * 14 + 26}px; color: var(--color-accent);"
+          onclick={() => expandDirCap(parentDir)}
+        >
+          Show {Math.min(DEFAULT_DIR_CAP, items.length - cap)} more ({items.length - cap} remaining)…
+        </button>
+      </li>
+    {/if}
   </ul>
 {/snippet}
 

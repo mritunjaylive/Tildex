@@ -12,7 +12,9 @@
   let { visible = false, onclose, onrunPlugin }: Props = $props();
   let newName = $state("");
   let newHook = $state<"command" | "onSave">("command");
-  let newCode = $state("// Available: api.getContent(), api.setContent(s), api.insertText(s), api.notify(msg)\napi.notify('Hello from Tildex plugin!');");
+  let newCode = $state(
+    "// Sandbox worker API (async): await api.getContent(), await api.setContent(s), await api.insertText(s), await api.getFilePath(), await api.notify(msg)\nawait api.notify('Hello from Tildex sandboxed plugin!');"
+  );
 
   function addPlugin() {
     if (!newName.trim() || !newCode.trim()) return;

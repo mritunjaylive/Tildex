@@ -1,9 +1,224 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs as stdfs;
-use std::path::{Path, PathBuf};
-use tauri::{command, AppHandle};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{command, AppHandle, Manager, State};
 
 use super::{atomic_write, recovery_path, watcher};
+
+#[derive(Default)]
+struct ApprovedPathsInner {
+    workspace_root: Option<PathBuf>,
+    approved_dirs: HashSet<PathBuf>,
+    approved_files: HashSet<PathBuf>,
+}
+
+/// Thread-safe registry of filesystem boundaries explicitly opened or approved by the user/app.
+pub struct ApprovedPaths {
+    inner: Mutex<ApprovedPathsInner>,
+}
+
+impl Default for ApprovedPaths {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn strip_verbatim_prefix(p: PathBuf) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let s = p.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    p
+}
+
+fn canonicalize_allowing_new_leaf(path: &Path, allow_new_leaf: bool) -> Result<PathBuf, String> {
+    if path.exists() {
+        return stdfs::canonicalize(path)
+            .map(strip_verbatim_prefix)
+            .map_err(|e| format!("Invalid path '{}': {e}", path.display()));
+    }
+    if !allow_new_leaf {
+        return Err(format!("Path does not exist: {}", path.display()));
+    }
+
+    let mut pending_segments: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = path;
+    while !cursor.exists() {
+        let name = cursor
+            .file_name()
+            .ok_or_else(|| format!("Cannot resolve parent directory for '{}'", path.display()))?;
+        pending_segments.push(name.to_os_string());
+        cursor = cursor
+            .parent()
+            .ok_or_else(|| format!("Cannot resolve parent directory for '{}'", path.display()))?;
+    }
+
+    let mut base = stdfs::canonicalize(cursor)
+        .map(strip_verbatim_prefix)
+        .map_err(|e| format!("Invalid parent path '{}': {e}", cursor.display()))?;
+    for seg in pending_segments.into_iter().rev() {
+        base.push(seg);
+    }
+    Ok(base)
+}
+
+impl ApprovedPaths {
+    pub fn new() -> Self {
+        let mut inner = ApprovedPathsInner::default();
+        if let Some(cfg) = dirs_next::config_dir() {
+            let tildex_cfg = cfg.join("tildex");
+            if let Ok(canon) = canonicalize_allowing_new_leaf(&tildex_cfg, true) {
+                inner.approved_dirs.insert(canon);
+            }
+        }
+        let temp_assets = std::env::temp_dir().join("tildex-assets");
+        if let Ok(canon) = canonicalize_allowing_new_leaf(&temp_assets, true) {
+            inner.approved_dirs.insert(canon);
+        }
+        Self {
+            inner: Mutex::new(inner),
+        }
+    }
+
+    pub fn set_workspace(&self, folder: Option<&str>) -> Result<(), String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Failed to lock approved paths.".to_string())?;
+        match folder.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(path_str) => {
+                let pb = PathBuf::from(path_str);
+                if pb.components().any(|c| matches!(c, Component::ParentDir)) {
+                    return Err("Workspace path cannot contain '..'.".to_string());
+                }
+                let canon = canonicalize_allowing_new_leaf(&pb, false)?;
+                guard.workspace_root = Some(canon);
+            }
+            None => {
+                guard.workspace_root = None;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn approve_file(&self, path: &str) -> Result<(), String> {
+        let pb = PathBuf::from(path.trim());
+        if pb.as_os_str().is_empty() || pb.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err("Invalid file path for approval.".to_string());
+        }
+        let canon = canonicalize_allowing_new_leaf(&pb, true)?;
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Failed to lock approved paths.".to_string())?;
+        guard.approved_files.insert(canon);
+        Ok(())
+    }
+
+    pub fn approve_dir(&self, path: &str) -> Result<(), String> {
+        let pb = PathBuf::from(path.trim());
+        if pb.as_os_str().is_empty() || pb.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err("Invalid directory path for approval.".to_string());
+        }
+        let canon = canonicalize_allowing_new_leaf(&pb, true)?;
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Failed to lock approved paths.".to_string())?;
+        guard.approved_dirs.insert(canon);
+        Ok(())
+    }
+
+    pub fn seed_recent_files(&self) {
+        for p in get_recent_files() {
+            let pb = Path::new(&p);
+            if pb.exists() && !pb.components().any(|c| matches!(c, Component::ParentDir)) {
+                let _ = self.approve_file(&p);
+            }
+        }
+    }
+
+    pub fn validate(&self, raw: &str, allow_new_leaf: bool) -> Result<PathBuf, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return Err("Path cannot be empty or contain NUL bytes.".to_string());
+        }
+        let pb = PathBuf::from(trimmed);
+        if pb.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err("Path traversal ('..') is not allowed.".to_string());
+        }
+        let canon = canonicalize_allowing_new_leaf(&pb, allow_new_leaf)?;
+
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Failed to lock approved paths.".to_string())?;
+
+        if let Some(ref ws) = guard.workspace_root {
+            if canon.starts_with(ws) {
+                return Ok(canon);
+            }
+        }
+        if guard.approved_dirs.iter().any(|dir| canon.starts_with(dir)) {
+            return Ok(canon);
+        }
+        if guard.approved_files.contains(&canon) {
+            return Ok(canon);
+        }
+
+        Err(format!(
+            "Access denied: '{}' is outside the approved workspace and opened files.",
+            pb.display()
+        ))
+    }
+}
+
+fn expand_asset_scope(app: &AppHandle, raw: &str, is_dir: bool) {
+    let pb = PathBuf::from(raw.trim());
+    let scope = app.asset_protocol_scope();
+    if is_dir {
+        let _ = scope.allow_directory(&pb, true);
+    } else if let Some(parent) = pb.parent() {
+        let _ = scope.allow_directory(parent, false);
+    }
+}
+
+/// Set or clear the approved workspace root directory.
+#[command]
+pub fn set_approved_workspace(
+    path: Option<String>,
+    approved: State<'_, ApprovedPaths>,
+    app: AppHandle,
+) -> Result<(), String> {
+    if let Some(ref p) = path {
+        if !p.trim().is_empty() {
+            expand_asset_scope(&app, p, true);
+        }
+    }
+    approved.set_workspace(path.as_deref())
+}
+
+/// Approve an explicitly opened/dropped/saved file or directory path.
+#[command]
+pub fn approve_path(
+    path: String,
+    is_dir: Option<bool>,
+    approved: State<'_, ApprovedPaths>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let dir_flag = is_dir.unwrap_or(false);
+    expand_asset_scope(&app, &path, dir_flag);
+    if dir_flag {
+        approved.approve_dir(&path)
+    } else {
+        approved.approve_file(&path)
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DirEntry {
@@ -16,14 +231,20 @@ pub struct DirEntry {
 
 /// Read a file's text content.
 #[command]
-pub fn read_file(path: String) -> Result<String, String> {
-    stdfs::read_to_string(&path).map_err(|e| e.to_string())
+pub fn read_file(path: String, approved: State<'_, ApprovedPaths>) -> Result<String, String> {
+    let valid = approved.validate(&path, false)?;
+    stdfs::read_to_string(&valid).map_err(|e| e.to_string())
 }
 
 /// Write content to a file atomically.
 #[command]
-pub fn write_file(path: String, content: String) -> Result<(), String> {
-    atomic_write(Path::new(&path), &content).map_err(|e| e.to_string())
+pub fn write_file(
+    path: String,
+    content: String,
+    approved: State<'_, ApprovedPaths>,
+) -> Result<(), String> {
+    let valid = approved.validate(&path, true)?;
+    atomic_write(&valid, &content).map_err(|e| e.to_string())
 }
 
 /// Save content to the recovery file for a given document.
@@ -57,8 +278,12 @@ pub fn delete_recovery(file_path: String) -> Result<(), String> {
 
 /// List the contents of a directory (one level deep).
 #[command]
-pub fn list_directory(path: String) -> Result<Vec<DirEntry>, String> {
-    let dir = stdfs::read_dir(&path).map_err(|e| e.to_string())?;
+pub fn list_directory(
+    path: String,
+    approved: State<'_, ApprovedPaths>,
+) -> Result<Vec<DirEntry>, String> {
+    let valid = approved.validate(&path, false)?;
+    let dir = stdfs::read_dir(&valid).map_err(|e| e.to_string())?;
 
     let mut entries: Vec<DirEntry> = dir
         .filter_map(|entry| {
@@ -172,11 +397,10 @@ fn is_md_path(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Recursively list all markdown files under a workspace folder for fuzzy Quick Open.
-#[command]
-pub fn list_markdown_files(folder: String) -> Result<Vec<String>, String> {
+/// Shared markdown collector for already-validated workspace directory paths.
+pub fn collect_markdown_files(valid_folder: &Path) -> Result<Vec<String>, String> {
     let mut files = Vec::new();
-    let walker = ignore::WalkBuilder::new(&folder)
+    let walker = ignore::WalkBuilder::new(valid_folder)
         .hidden(true)
         .ignore(true)
         .git_ignore(true)
@@ -195,10 +419,22 @@ pub fn list_markdown_files(folder: String) -> Result<Vec<String>, String> {
     Ok(files)
 }
 
+/// Recursively list all markdown files under a workspace folder for fuzzy Quick Open.
+#[command]
+pub async fn list_markdown_files(
+    folder: String,
+    approved: State<'_, ApprovedPaths>,
+) -> Result<Vec<String>, String> {
+    let valid = approved.validate(&folder, false)?;
+    tokio::task::spawn_blocking(move || collect_markdown_files(&valid))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Create a new empty file (fails if it already exists).
 #[command]
-pub fn create_file(path: String) -> Result<(), String> {
-    let pb = PathBuf::from(&path);
+pub fn create_file(path: String, approved: State<'_, ApprovedPaths>) -> Result<(), String> {
+    let pb = approved.validate(&path, true)?;
     if let Some(parent) = pb.parent() {
         stdfs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -212,24 +448,30 @@ pub fn create_file(path: String) -> Result<(), String> {
 
 /// Create a new directory (recursively if needed).
 #[command]
-pub fn create_directory(path: String) -> Result<(), String> {
-    stdfs::create_dir_all(&path).map_err(|e| e.to_string())
+pub fn create_directory(path: String, approved: State<'_, ApprovedPaths>) -> Result<(), String> {
+    let valid = approved.validate(&path, true)?;
+    stdfs::create_dir_all(&valid).map_err(|e| e.to_string())
 }
 
 /// Rename or move a file/directory.
 #[command]
-pub fn rename_path(old_path: String, new_path: String) -> Result<(), String> {
-    let dest = Path::new(&new_path);
+pub fn rename_path(
+    old_path: String,
+    new_path: String,
+    approved: State<'_, ApprovedPaths>,
+) -> Result<(), String> {
+    let valid_old = approved.validate(&old_path, false)?;
+    let dest = approved.validate(&new_path, true)?;
     if dest.exists() {
         return Err(format!("Destination already exists: {new_path}"));
     }
-    stdfs::rename(&old_path, dest).map_err(|e| e.to_string())
+    stdfs::rename(&valid_old, &dest).map_err(|e| e.to_string())
 }
 
 /// Delete a file or directory.
 #[command]
-pub fn delete_path(path: String) -> Result<(), String> {
-    let pb = PathBuf::from(&path);
+pub fn delete_path(path: String, approved: State<'_, ApprovedPaths>) -> Result<(), String> {
+    let pb = approved.validate(&path, true)?;
     if !pb.exists() {
         return Ok(());
     }
@@ -381,8 +623,8 @@ fn move_path_any_volume(src: &Path, dst: &Path, is_dir: bool) -> Result<(), Stri
 
 /// Move a file or directory to Tildex's recoverable Trash with metadata for Restore.
 #[command]
-pub fn trash_path(path: String) -> Result<TrashItemMeta, String> {
-    let src = PathBuf::from(&path);
+pub fn trash_path(path: String, approved: State<'_, ApprovedPaths>) -> Result<TrashItemMeta, String> {
+    let src = approved.validate(&path, false)?;
     if !src.exists() {
         return Err(format!("Path does not exist: {path}"));
     }
@@ -479,4 +721,41 @@ pub fn empty_trash() -> Result<(), String> {
         stdfs::remove_dir_all(&root).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_approved_paths_validation() {
+        let base = std::env::temp_dir().join(format!("tildex_sec_test_{}", std::process::id()));
+        let ws = base.join("ws");
+        let outside = base.join("outside");
+        let _ = stdfs::create_dir_all(&ws);
+        let _ = stdfs::create_dir_all(&outside);
+
+        let inside_file = ws.join("note.md");
+        let outside_file = outside.join("secret.txt");
+        let _ = stdfs::write(&inside_file, "ok");
+        let _ = stdfs::write(&outside_file, "secret");
+
+        let state = ApprovedPaths::new();
+        assert!(state.validate(&inside_file.to_string_lossy(), false).is_err());
+
+        state.set_workspace(Some(&ws.to_string_lossy())).unwrap();
+        assert!(state.validate(&inside_file.to_string_lossy(), false).is_ok());
+        assert!(state.validate(&ws.join("new_doc.md").to_string_lossy(), true).is_ok());
+        assert!(state.validate(&outside_file.to_string_lossy(), false).is_err());
+
+        // Path traversal must always be rejected
+        let trav = format!("{}\\..\\outside\\secret.txt", ws.to_string_lossy());
+        assert!(state.validate(&trav, false).is_err());
+
+        // Approving a single external file allows only that file
+        state.approve_file(&outside_file.to_string_lossy()).unwrap();
+        assert!(state.validate(&outside_file.to_string_lossy(), false).is_ok());
+
+        let _ = stdfs::remove_dir_all(&base);
+    }
 }

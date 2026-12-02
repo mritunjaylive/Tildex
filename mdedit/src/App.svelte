@@ -12,30 +12,22 @@
   import EditorPane from "./lib/components/EditorPane.svelte";
   import PreviewPane from "./lib/components/PreviewPane.svelte";
   import FindReplace, { type FindOptions } from "./lib/components/FindReplace.svelte";
-  import FindInFolder from "./lib/components/FindInFolder.svelte";
-  import SettingsPanel from "./lib/components/SettingsPanel.svelte";
-  import CommandPalette from "./lib/components/CommandPalette.svelte";
-  import QuickOpen from "./lib/components/QuickOpen.svelte";
-  import OutlineSidebar from "./lib/components/OutlineSidebar.svelte";
-  import ToastContainer from "./lib/components/ToastContainer.svelte";
-  import TemplateModal from "./lib/components/TemplateModal.svelte";
-  import PrintDialog, { type PrintOptions } from "./lib/components/PrintDialog.svelte";
-  import KnowledgePanel from "./lib/components/KnowledgePanel.svelte";
-  import HistoryModal from "./lib/components/HistoryModal.svelte";
-  import GitPanel from "./lib/components/GitPanel.svelte";
-  import PresentationModal from "./lib/components/PresentationModal.svelte";
-  import TableEditorModal, { type TableData } from "./lib/components/TableEditorModal.svelte";
-  import UndoTimelineModal, { type UndoCheckpoint } from "./lib/components/UndoTimelineModal.svelte";
-  import TrashModal from "./lib/components/TrashModal.svelte";
-  import GraphModal from "./lib/components/GraphModal.svelte";
-  import CalendarModal from "./lib/components/CalendarModal.svelte";
-  import WritingStatsModal from "./lib/components/WritingStatsModal.svelte";
-  import EncryptModal from "./lib/components/EncryptModal.svelte";
-  import AiAssistantModal from "./lib/components/AiAssistantModal.svelte";
-  import PluginManagerModal from "./lib/components/PluginManagerModal.svelte";
   import type { Command } from "./lib/components/CommandPalette.svelte";
+  import type { PrintOptions } from "./lib/components/PrintDialog.svelte";
+  import type { TableData } from "./lib/components/TableEditorModal.svelte";
+  import type { UndoCheckpoint } from "./lib/components/UndoTimelineModal.svelte";
+  import type { InspectorTab } from "./lib/components/RightInspector.svelte";
+  import ToastContainer from "./lib/components/ToastContainer.svelte";
 
-  import AboutDialog from "./lib/components/AboutDialog.svelte";
+  const lazyCache = new Map<string, Promise<any>>();
+  function lazyComp<T = any>(key: string, loader: () => Promise<{ default: T }>): Promise<T> {
+    let p = lazyCache.get(key);
+    if (!p) {
+      p = loader().then((m) => m.default);
+      lazyCache.set(key, p);
+    }
+    return p;
+  }
 
   import { tabsStore, activeTabId } from "./lib/stores/tabs";
   import { settings, type PluginItem } from "./lib/stores/settings";
@@ -76,6 +68,7 @@
 
   // Floating Mini-Preview Window mode
   const isMiniWindow = typeof window !== "undefined" && window.location.search.includes("mini=1");
+  let miniPreviewOpen = $state(false);
   let miniDoc = $state({ docId: "mini", content: "", filePath: null as string | null, previewStyle: "github" as any, isDark: false });
 
   // Panel visibility
@@ -85,8 +78,10 @@
   let showPalette = $state(false);
   let showQuickOpen = $state(false);
   let showAbout = $state(false);
-  let showOutline = $state(false);
-  let showKnowledge = $state(false);
+  let inspectorTab = $state<InspectorTab | null>(null);
+  function toggleInspectorTab(tab: InspectorTab) {
+    inspectorTab = inspectorTab === tab ? null : tab;
+  }
   let showHistory = $state(false);
   let showGit = $state(false);
   let showPresentation = $state(false);
@@ -138,9 +133,29 @@
 
   // ── Computed ──────────────────────────────────────────────────────────────
 
-  const wordCount = $derived(countWords(activeTab?.content ?? ""));
-  const charCount = $derived(activeTab?.content.length ?? 0);
+  let wordCount = $state(0);
+  let charCount = $state(0);
+  let statsTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastStatsTabId = "";
   const lineCount = $derived(activeTab ? editorLineCount : 1);
+
+  $effect(() => {
+    const tab = activeTab;
+    const text = tab?.content ?? "";
+    const sameTab = tab?.id === lastStatsTabId;
+    lastStatsTabId = tab?.id ?? "";
+    if (statsTimer) clearTimeout(statsTimer);
+    if (!sameTab) {
+      wordCount = countWords(text);
+      charCount = text.length;
+      return;
+    }
+    statsTimer = setTimeout(() => {
+      statsTimer = null;
+      wordCount = countWords(text);
+      charCount = text.length;
+    }, 220);
+  });
   const isPlainText = $derived(
     Boolean(
       (activeTab?.filePath && /\.txt$/i.test(activeTab.filePath)) ||
@@ -178,7 +193,7 @@
     if (sessionSaveTimer) clearTimeout(sessionSaveTimer);
     sessionSaveTimer = setTimeout(() => {
       saveSession({
-        tabs: tabs.map(t => ({ id: t.id, filePath: t.filePath, title: t.title, content: t.content })),
+        tabs: tabs.map(t => ({ id: t.id, filePath: t.filePath, title: t.title })),
         activeTabId: activeId,
         workspaceFolder: $workspace.folderPath,
       });
@@ -197,6 +212,8 @@
     let unlistenOpen: (() => void) | undefined;
     let unlistenFolder: (() => void) | undefined;
     let unlistenMini: (() => void) | undefined;
+    let unlistenMiniOpen: (() => void) | undefined;
+    let unlistenMiniClose: (() => void) | undefined;
     let unlisten: (() => void) | undefined;
     let unlistenDragDrop: (() => void) | undefined;
     let destroyed = false;
@@ -226,11 +243,12 @@
         for (const st of session.tabs) {
           if (st.filePath) {
             try {
+              await invoke("approve_path", { path: st.filePath, isDir: false });
               const content = await invoke<string>("read_file", { path: st.filePath });
               tabsStore.openFile(st.filePath, content);
             } catch {
-              // File may have been deleted; open with saved content
-              tabsStore.openFile(st.filePath, st.content);
+              // File may have been deleted; open empty tab
+              tabsStore.openFile(st.filePath, "");
             }
           }
         }
@@ -248,6 +266,21 @@
         recentFiles = await invoke<string[]>("get_recent_files");
       } catch {}
 
+      unlistenMiniOpen = await listen("mini-preview-opened", () => {
+        miniPreviewOpen = true;
+        if (activeTab) {
+          emit("mini-preview-sync", {
+            docId: activeTab.id,
+            content: activeTab.content,
+            filePath: activeTab.filePath,
+            previewStyle: $settings.previewStyle,
+            isDark,
+          }).catch(() => {});
+        }
+      });
+      unlistenMiniClose = await listen("mini-preview-closed", () => {
+        miniPreviewOpen = false;
+      });
       // Listen for files/folders opened via CLI (`tildex .`, `tildex file.md`), OS association, or single-instance
       unlistenOpen = await listen<{ path: string }>("open-file-arg", ({ payload }) => {
         handleOpenFile(payload.path);
@@ -337,11 +370,14 @@
       if (recoveryInterval) clearInterval(recoveryInterval);
       if (sessionSaveTimer) clearTimeout(sessionSaveTimer);
       if (checkpointTimer) clearTimeout(checkpointTimer);
+      if (statsTimer) clearTimeout(statsTimer);
       if (pomoInterval) clearInterval(pomoInterval);
       speechRec?.stop?.();
       unlistenOpen?.();
       unlistenFolder?.();
       unlistenMini?.();
+      unlistenMiniOpen?.();
+      unlistenMiniClose?.();
       unlisten?.();
       unlistenDragDrop?.();
     };
@@ -397,6 +433,7 @@
       if (!selected || Array.isArray(selected)) return;
       filePath = selected;
     }
+    await invoke("approve_path", { path: filePath, isDir: false });
     const content = await invoke<string>("read_file", { path: filePath });
     tabsStore.openFile(filePath, content);
     await invoke("add_recent_file", { filePath });
@@ -421,6 +458,7 @@
       if (!yes) return;
     }
     tabsStore.closeTab(tabId);
+    invoke("clear_doc_cache", { docId: tabId }).catch(() => {});
     queueSessionSave();
   }
 
@@ -458,6 +496,7 @@
     if (!savePath) return;
     saveStatus = "saving";
     try {
+      await invoke("approve_path", { path: savePath, isDir: false });
       await invoke("write_file", { path: savePath, content: tab.content });
       tabsStore.markSaved(tab.id, savePath);
       await invoke("add_recent_file", { filePath: savePath });
@@ -644,6 +683,7 @@
     const name = filePath.split(/[\\/]/).pop();
     if (!name) return;
     try {
+      await invoke("approve_path", { path: syncDir, isDir: true });
       await invoke("write_file", { path: joinChildPath(syncDir, name), content });
     } catch {}
   }
@@ -1227,16 +1267,17 @@
     if (!activeId) return;
     tabsStore.updateContent(activeId, text);
     saveStatus = "unsaved";
-    queueSessionSave();
 
-    // Sync floating mini preview if open
-    emit("mini-preview-sync", {
-      docId: activeId,
-      content: text,
-      filePath: activeTab?.filePath ?? null,
-      previewStyle: $settings.previewStyle,
-      isDark,
-    }).catch(() => {});
+    // Sync floating mini preview only when open
+    if (miniPreviewOpen) {
+      emit("mini-preview-sync", {
+        docId: activeId,
+        content: text,
+        filePath: activeTab?.filePath ?? null,
+        previewStyle: $settings.previewStyle,
+        isDark,
+      }).catch(() => {});
+    }
 
     // Capture debounced Undo Timeline checkpoint
     if (checkpointTimer) clearTimeout(checkpointTimer);
@@ -1297,7 +1338,7 @@
 
   $effect(() => {
     applyAppearance();
-    if (!isMiniWindow && activeTab) {
+    if (!isMiniWindow && miniPreviewOpen && activeTab) {
       emit("mini-preview-sync", {
         docId: activeTab.id,
         content: activeTab.content,
@@ -1355,8 +1396,9 @@
     { id: "split-second",   label: "Toggle Side-by-Side Second File Pane", shortcut: "", action: () => toggleSecondaryPane() },
     { id: "mini-preview",   label: "Open Floating Mini-Preview Window", shortcut: "",     action: () => invoke("open_mini_preview").catch((e) => toast.error(String(e))) },
     { id: "toggle-sidebar", label: "Toggle Sidebar",         shortcut: "Ctrl+\\",        action: () => settings.update(s => ({ ...s, sidebarVisible: !s.sidebarVisible })) },
-    { id: "toggle-outline", label: "Toggle Outline",         shortcut: "",               action: () => { showOutline = !showOutline; } },
-    { id: "toggle-links",   label: "Toggle Backlinks & Tags", shortcut: "",              action: () => { showKnowledge = !showKnowledge; } },
+    { id: "toggle-outline", label: "Inspector: Document Outline",    shortcut: "",          action: () => toggleInspectorTab("outline") },
+    { id: "toggle-links",   label: "Inspector: Backlinks & Tags",    shortcut: "",          action: () => toggleInspectorTab("links") },
+    { id: "toggle-inspector", label: "Toggle Right Inspector",       shortcut: "",          action: () => { inspectorTab = inspectorTab ? null : "outline"; } },
     { id: "graph-view",     label: "Knowledge Graph View",   shortcut: "",               action: () => { showGraph = true; } },
     { id: "daily-note",     label: "Open Today's Daily Note", shortcut: "",              action: () => { const d = new Date(); handleOpenDailyNote(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`); } },
     { id: "calendar-view",  label: "Daily Notes Calendar…",  shortcut: "",               action: () => { showCalendar = true; } },
@@ -1469,8 +1511,7 @@
       typewriterMode={$settings.typewriterMode}
       zenMode={$settings.zenMode}
       sidebarVisible={$settings.sidebarVisible}
-      showOutline={showOutline}
-      showKnowledge={showKnowledge}
+      inspectorOpen={inspectorTab !== null}
       hasSplitPane={secondaryTab !== null}
       onformat={(d) => editorRef?.dispatchFormat(d.type)}
       onundo={() => editorRef?.triggerUndo()}
@@ -1482,16 +1523,18 @@
       onsaveFileAs={handleSaveFileAs}
       oncopyHtml={handleCopyHtml}
       onexportHtml={handleExportHtml}
+      onexportDocx={() => handleExportFormat("docx")}
+      onexportEpub={() => handleExportFormat("epub")}
+      onexportLatex={() => handleExportFormat("latex")}
+      onexportStaticSite={handleExportStaticSite}
       onprintPdf={handlePrintPdf}
       ontoggleSidebar={() => settings.update(s => ({ ...s, sidebarVisible: !s.sidebarVisible }))}
       onsetViewMode={(d) => settings.update(s => ({ ...s, viewMode: d.mode }))}
       ontoggleScrollSync={() => settings.update(s => ({ ...s, scrollSync: !s.scrollSync }))}
-      ontoggleRibbonLabels={() => settings.update(s => ({ ...s, ribbonLabels: !s.ribbonLabels }))}
       ontoggleFocusMode={() => settings.update(s => ({ ...s, focusMode: !s.focusMode }))}
       ontoggleTypewriter={() => settings.update(s => ({ ...s, typewriterMode: !s.typewriterMode }))}
       ontoggleZenMode={() => settings.update(s => ({ ...s, zenMode: !s.zenMode }))}
-      ontoggleOutline={() => { showOutline = !showOutline; }}
-      ontoggleKnowledge={() => { showKnowledge = !showKnowledge; }}
+      ontoggleInspector={() => { inspectorTab = inspectorTab ? null : "outline"; }}
       ontoggleSplitPane={toggleSecondaryPane}
       onopenFind={() => { showFind = true; showFindInFolder = false; }}
       onopenFindInFolder={() => { showFindInFolder = true; showFind = false; }}
@@ -1543,17 +1586,19 @@
     <!-- Left sidebar: file tree OR find-in-folder -->
     {#if $settings.sidebarVisible && !$settings.zenMode}
       {#if showFindInFolder}
-        <FindInFolder
-          visible={true}
-          folderPath={$workspace.folderPath}
-          width={$settings.sidebarWidth}
-          onopen={async (d) => {
-            await handleOpenFile(d.path);
-            jumpToLine(d.line);
-            showFindInFolder = false;
-          }}
-          onclose={() => { showFindInFolder = false; }}
-        />
+        {#await lazyComp("FindInFolder", () => import("./lib/components/FindInFolder.svelte")) then FindInFolder}
+          <FindInFolder
+            visible={true}
+            folderPath={$workspace.folderPath}
+            width={$settings.sidebarWidth}
+            onopen={async (d: { path: string; line: number }) => {
+              await handleOpenFile(d.path);
+              jumpToLine(d.line);
+              showFindInFolder = false;
+            }}
+            onclose={() => { showFindInFolder = false; }}
+          />
+        {/await}
       {:else}
         <Sidebar
           bind:this={sidebarRef}
@@ -1730,28 +1775,39 @@
       {/if}
 
       <!-- Outline sidebar -->
-      {#if showOutline && !$settings.zenMode}
-        <OutlineSidebar
-          content={activeTab?.content ?? ""}
-          {cursorLine}
-          onjump={(d) => jumpToLine(d.line)}
-          onreorderSection={handleReorderOutlineSection}
-        />
-      {/if}
-
-      <!-- Backlinks & Tags panel -->
-      {#if showKnowledge && !$settings.zenMode}
-        <KnowledgePanel
-          activeFilePath={activeTab?.filePath ?? null}
-          activeTitle={activeTab?.title ?? "Untitled"}
-          activeContent={activeTab?.content ?? ""}
-          onopenFile={async (d) => {
-            await handleOpenFile(d.path);
-            if (d.line !== undefined) jumpToLine(d.line);
-          }}
-          onopenWikiLink={handleOpenWikiLink}
-          onrefreshIndex={() => workspaceIndex.refresh($workspace.folderPath)}
-        />
+      <!-- Unified Dockable Right Inspector -->
+      {#if inspectorTab && !$settings.zenMode}
+        {#await lazyComp("RightInspector", () => import("./lib/components/RightInspector.svelte")) then RightInspector}
+          <RightInspector
+            activeTab={inspectorTab}
+            content={activeTab?.content ?? ""}
+            {cursorLine}
+            filePath={activeTab?.filePath ?? null}
+            title={activeTab?.title ?? "Untitled"}
+            folderPath={$workspace.folderPath}
+            {wordCount}
+            docWordGoal={$settings.docWordGoal}
+            {pomoRunning}
+            {pomoSecondsLeft}
+            {pomoMode}
+            onselectTab={(t: InspectorTab) => { inspectorTab = t; }}
+            onclose={() => { inspectorTab = null; }}
+            onjump={(d: { line: number }) => jumpToLine(d.line)}
+            onreorderSection={handleReorderOutlineSection}
+            onopenFile={async (d: { path: string; line?: number }) => {
+              await handleOpenFile(d.path);
+              if (d.line !== undefined) jumpToLine(d.line);
+            }}
+            onopenWikiLink={handleOpenWikiLink}
+            onrefreshIndex={() => workspaceIndex.refresh($workspace.folderPath)}
+            onopenFullGit={() => { showGit = true; }}
+            onopenFullHistory={() => { showHistory = true; }}
+            onopenFullStats={() => { showWritingStats = true; }}
+            onStartPomo={startPomodoro}
+            onPausePomo={() => { pomoRunning = false; }}
+            onResetPomo={() => { pomoRunning = false; pomoMode = "work"; pomoSecondsLeft = 25 * 60; }}
+          />
+        {/await}
       {/if}
     </div>
   </div>
@@ -1786,153 +1842,209 @@
 
 <ToastContainer />
 
-<!-- Overlays -->
-<SettingsPanel visible={showSettings} onclose={() => { showSettings = false; }} onopenAbout={() => { showAbout = true; }} />
-<AboutDialog visible={showAbout} onclose={() => { showAbout = false; }} />
-
-<CommandPalette
-  visible={showPalette}
-  commands={allPaletteCommands}
-  onclose={() => { showPalette = false; }}
-/>
-
-<QuickOpen
-  visible={showQuickOpen}
-  files={workspaceFiles}
-  onselect={(d) => { handleOpenFile(d.path); showQuickOpen = false; }}
-  onclose={() => { showQuickOpen = false; }}
-/>
-
-<TemplateModal
-  visible={showTemplates}
-  onselect={handleOpenTemplate}
-  onclose={() => { showTemplates = false; }}
-/>
-
-<PrintDialog
-  visible={showPrintDialog}
-  docTitle={activeTab?.title ?? "Untitled"}
-  onprint={executePrint}
-  onclose={() => { showPrintDialog = false; }}
-/>
-
-<HistoryModal
-  visible={showHistory}
-  filePath={activeTab?.filePath ?? null}
-  currentContent={activeTab?.content ?? ""}
-  onrestore={(restored) => {
-    if (!activeId) return;
-    tabsStore.updateContent(activeId, restored);
-    editorRef?.setContent(restored);
-    saveStatus = "unsaved";
-    toast.success("Restored snapshot to editor buffer");
-  }}
-  onclose={() => { showHistory = false; }}
-/>
-
-<GitPanel
-  visible={showGit}
-  folderPath={$workspace.folderPath}
-  onopenFile={(path) => { handleOpenFile(path); showGit = false; }}
-  onclose={() => { showGit = false; }}
-/>
-
-<PresentationModal
-  visible={showPresentation}
-  content={activeTab?.content ?? ""}
-  filePath={activeTab?.filePath ?? null}
-  {isDark}
-  onclose={() => { showPresentation = false; }}
-/>
-
-<TableEditorModal
-  visible={showTableEditor}
-  initialTable={tableEditorData}
-  onapply={(md, range) => {
-    if (range) editorRef?.replaceRange(range.from, range.to, md);
-    else editorRef?.insertText(`\n${md}\n`);
-  }}
-  onclose={() => { showTableEditor = false; }}
-/>
-
-<UndoTimelineModal
-  visible={showUndoTimeline}
-  checkpoints={undoCheckpointsMap.get(activeId) ?? []}
-  onrestore={(restored) => {
-    if (!activeId) return;
-    tabsStore.updateContent(activeId, restored);
-    editorRef?.setContent(restored);
-    saveStatus = "unsaved";
-    toast.success("Restored session checkpoint");
-  }}
-  onclose={() => { showUndoTimeline = false; }}
-/>
-
-<TrashModal
-  visible={showTrash}
-  onrestored={() => refreshWorkspace()}
-  onclose={() => { showTrash = false; }}
-/>
-
-<GraphModal
-  visible={showGraph}
-  activeFilePath={activeTab?.filePath ?? null}
-  onopenFile={(path) => handleOpenFile(path)}
-  onclose={() => { showGraph = false; }}
-/>
-
-<CalendarModal
-  visible={showCalendar}
-  onopenDaily={handleOpenDailyNote}
-  onclose={() => { showCalendar = false; }}
-/>
-
-<WritingStatsModal
-  visible={showWritingStats}
-  content={activeTab?.content ?? ""}
-  {wordCount}
-  {pomoRunning}
-  {pomoSecondsLeft}
-  {pomoMode}
-  onStartPomo={startPomodoro}
-  onPausePomo={() => { pomoRunning = false; }}
-  onResetPomo={() => { pomoRunning = false; pomoMode = "work"; pomoSecondsLeft = 25 * 60; }}
-  onclose={() => { showWritingStats = false; }}
-/>
-
-<EncryptModal
-  visible={showEncrypt}
-  mode={encryptMode}
-  content={activeTab?.content ?? ""}
-  oncomplete={(out) => {
-    if (!activeId) return;
-    tabsStore.updateContent(activeId, out);
-    editorRef?.setContent(out);
-    saveStatus = "unsaved";
-  }}
-  onclose={() => { showEncrypt = false; }}
-/>
-
-<AiAssistantModal
-  visible={showAi}
-  sourceText={aiSourceText}
-  hasSelection={aiHasSelection}
-  onapply={(text, mode) => {
-    if (mode === "replace-selection") editorRef?.replaceSelection(text);
-    else if (mode === "insert") editorRef?.insertText(text);
-    else if (activeId) {
-      tabsStore.updateContent(activeId, text);
-      editorRef?.setContent(text);
-    }
-  }}
-  onclose={() => { showAi = false; }}
-/>
-
-<PluginManagerModal
-  visible={showPlugins}
-  onrunPlugin={handleRunPlugin}
-  onclose={() => { showPlugins = false; }}
-/>
+<!-- Overlays (lazy-loaded on first open to minimize startup bundle cost) -->
+{#if showSettings}
+  {#await lazyComp("SettingsPanel", () => import("./lib/components/SettingsPanel.svelte")) then SettingsPanel}
+    <SettingsPanel visible={true} onclose={() => { showSettings = false; }} onopenAbout={() => { showAbout = true; }} />
+  {/await}
+{/if}
+{#if showAbout}
+  {#await lazyComp("AboutDialog", () => import("./lib/components/AboutDialog.svelte")) then AboutDialog}
+    <AboutDialog visible={true} onclose={() => { showAbout = false; }} />
+  {/await}
+{/if}
+{#if showPalette}
+  {#await lazyComp("CommandPalette", () => import("./lib/components/CommandPalette.svelte")) then CommandPalette}
+    <CommandPalette
+      visible={true}
+      commands={allPaletteCommands}
+      onclose={() => { showPalette = false; }}
+    />
+  {/await}
+{/if}
+{#if showQuickOpen}
+  {#await lazyComp("QuickOpen", () => import("./lib/components/QuickOpen.svelte")) then QuickOpen}
+    <QuickOpen
+      visible={true}
+      files={workspaceFiles}
+      onselect={(d: { path: string }) => { handleOpenFile(d.path); showQuickOpen = false; }}
+      onclose={() => { showQuickOpen = false; }}
+    />
+  {/await}
+{/if}
+{#if showTemplates}
+  {#await lazyComp("TemplateModal", () => import("./lib/components/TemplateModal.svelte")) then TemplateModal}
+    <TemplateModal
+      visible={true}
+      onselect={handleOpenTemplate}
+      onclose={() => { showTemplates = false; }}
+    />
+  {/await}
+{/if}
+{#if showPrintDialog}
+  {#await lazyComp("PrintDialog", () => import("./lib/components/PrintDialog.svelte")) then PrintDialog}
+    <PrintDialog
+      visible={true}
+      docTitle={activeTab?.title ?? "Untitled"}
+      onprint={executePrint}
+      onclose={() => { showPrintDialog = false; }}
+    />
+  {/await}
+{/if}
+{#if showHistory}
+  {#await lazyComp("HistoryModal", () => import("./lib/components/HistoryModal.svelte")) then HistoryModal}
+    <HistoryModal
+      visible={true}
+      filePath={activeTab?.filePath ?? null}
+      currentContent={activeTab?.content ?? ""}
+      onrestore={(restored: string) => {
+        if (!activeId) return;
+        tabsStore.updateContent(activeId, restored);
+        editorRef?.setContent(restored);
+        saveStatus = "unsaved";
+        toast.success("Restored snapshot to editor buffer");
+      }}
+      onclose={() => { showHistory = false; }}
+    />
+  {/await}
+{/if}
+{#if showGit}
+  {#await lazyComp("GitPanel", () => import("./lib/components/GitPanel.svelte")) then GitPanel}
+    <GitPanel
+      visible={true}
+      folderPath={$workspace.folderPath}
+      onopenFile={(path: string) => { handleOpenFile(path); showGit = false; }}
+      onclose={() => { showGit = false; }}
+    />
+  {/await}
+{/if}
+{#if showPresentation}
+  {#await lazyComp("PresentationModal", () => import("./lib/components/PresentationModal.svelte")) then PresentationModal}
+    <PresentationModal
+      visible={true}
+      content={activeTab?.content ?? ""}
+      filePath={activeTab?.filePath ?? null}
+      {isDark}
+      onclose={() => { showPresentation = false; }}
+    />
+  {/await}
+{/if}
+{#if showTableEditor}
+  {#await lazyComp("TableEditorModal", () => import("./lib/components/TableEditorModal.svelte")) then TableEditorModal}
+    <TableEditorModal
+      visible={true}
+      initialTable={tableEditorData}
+      onapply={(md: string, range: { from: number; to: number } | null) => {
+        if (range) editorRef?.replaceRange(range.from, range.to, md);
+        else editorRef?.insertText(`\n${md}\n`);
+      }}
+      onclose={() => { showTableEditor = false; }}
+    />
+  {/await}
+{/if}
+{#if showUndoTimeline}
+  {#await lazyComp("UndoTimelineModal", () => import("./lib/components/UndoTimelineModal.svelte")) then UndoTimelineModal}
+    <UndoTimelineModal
+      visible={true}
+      checkpoints={undoCheckpointsMap.get(activeId) ?? []}
+      onrestore={(restored: string) => {
+        if (!activeId) return;
+        tabsStore.updateContent(activeId, restored);
+        editorRef?.setContent(restored);
+        saveStatus = "unsaved";
+        toast.success("Restored session checkpoint");
+      }}
+      onclose={() => { showUndoTimeline = false; }}
+    />
+  {/await}
+{/if}
+{#if showTrash}
+  {#await lazyComp("TrashModal", () => import("./lib/components/TrashModal.svelte")) then TrashModal}
+    <TrashModal
+      visible={true}
+      onrestored={() => refreshWorkspace()}
+      onclose={() => { showTrash = false; }}
+    />
+  {/await}
+{/if}
+{#if showGraph}
+  {#await lazyComp("GraphModal", () => import("./lib/components/GraphModal.svelte")) then GraphModal}
+    <GraphModal
+      visible={true}
+      activeFilePath={activeTab?.filePath ?? null}
+      onopenFile={(path: string) => handleOpenFile(path)}
+      onclose={() => { showGraph = false; }}
+    />
+  {/await}
+{/if}
+{#if showCalendar}
+  {#await lazyComp("CalendarModal", () => import("./lib/components/CalendarModal.svelte")) then CalendarModal}
+    <CalendarModal
+      visible={true}
+      onopenDaily={handleOpenDailyNote}
+      onclose={() => { showCalendar = false; }}
+    />
+  {/await}
+{/if}
+{#if showWritingStats}
+  {#await lazyComp("WritingStatsModal", () => import("./lib/components/WritingStatsModal.svelte")) then WritingStatsModal}
+    <WritingStatsModal
+      visible={true}
+      content={activeTab?.content ?? ""}
+      {wordCount}
+      {pomoRunning}
+      {pomoSecondsLeft}
+      {pomoMode}
+      onStartPomo={startPomodoro}
+      onPausePomo={() => { pomoRunning = false; }}
+      onResetPomo={() => { pomoRunning = false; pomoMode = "work"; pomoSecondsLeft = 25 * 60; }}
+      onclose={() => { showWritingStats = false; }}
+    />
+  {/await}
+{/if}
+{#if showEncrypt}
+  {#await lazyComp("EncryptModal", () => import("./lib/components/EncryptModal.svelte")) then EncryptModal}
+    <EncryptModal
+      visible={true}
+      mode={encryptMode}
+      content={activeTab?.content ?? ""}
+      oncomplete={(out: string) => {
+        if (!activeId) return;
+        tabsStore.updateContent(activeId, out);
+        editorRef?.setContent(out);
+        saveStatus = "unsaved";
+      }}
+      onclose={() => { showEncrypt = false; }}
+    />
+  {/await}
+{/if}
+{#if showAi}
+  {#await lazyComp("AiAssistantModal", () => import("./lib/components/AiAssistantModal.svelte")) then AiAssistantModal}
+    <AiAssistantModal
+      visible={true}
+      sourceText={aiSourceText}
+      hasSelection={aiHasSelection}
+      onapply={(text: string, mode: "replace-selection" | "insert" | "replace-all") => {
+        if (mode === "replace-selection") editorRef?.replaceSelection(text);
+        else if (mode === "insert") editorRef?.insertText(text);
+        else if (activeId) {
+          tabsStore.updateContent(activeId, text);
+          editorRef?.setContent(text);
+        }
+      }}
+      onclose={() => { showAi = false; }}
+    />
+  {/await}
+{/if}
+{#if showPlugins}
+  {#await lazyComp("PluginManagerModal", () => import("./lib/components/PluginManagerModal.svelte")) then PluginManagerModal}
+    <PluginManagerModal
+      visible={true}
+      onrunPlugin={handleRunPlugin}
+      onclose={() => { showPlugins = false; }}
+    />
+  {/await}
+{/if}
 {/if}
 
 <style>
@@ -2083,7 +2195,6 @@
     align-items: center;
     justify-content: center;
     pointer-events: none;
-    backdrop-filter: blur(2px);
   }
 
   .drop-box {
@@ -2099,10 +2210,12 @@
 
   @media print {
     :global(.toolbar),
+    :global(.ribbon-shell),
     :global(.tab-bar),
     :global(.sidebar),
     :global(.status-bar),
     :global(.find-panel),
+    :global(.right-inspector),
     :global(.outline-sidebar),
     :global(.knowledge-panel),
     .secondary-pane,

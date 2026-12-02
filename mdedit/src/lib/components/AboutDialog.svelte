@@ -161,8 +161,7 @@
 <style>
   .backdrop {
     position: fixed; inset: 0;
-    background: rgba(0, 0, 0, 0.52);
-    backdrop-filter: blur(3px);
+    background: rgba(0, 0, 0, 0.62);
     z-index: 400;
   }
   .about {

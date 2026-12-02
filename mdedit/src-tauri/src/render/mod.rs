@@ -3,4 +3,4 @@ mod highlighter;
 mod parser;
 mod sanitizer;
 
-pub use parser::{render_full, render_changed_blocks, RenderedBlock};
+pub use parser::{clear_doc_cache, render_changed_blocks, render_full, RenderedBlock};

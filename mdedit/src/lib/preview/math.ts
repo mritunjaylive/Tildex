@@ -8,7 +8,11 @@ let katex: typeof import("katex") | null = null;
 
 async function ensureKaTeX() {
   if (katexLoaded) return;
-  katex = await import("katex");
+  const [mod] = await Promise.all([
+    import("katex"),
+    import("katex/dist/katex.min.css"),
+  ]);
+  katex = mod;
   katexLoaded = true;
 }
 

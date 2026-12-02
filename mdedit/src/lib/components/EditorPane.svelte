@@ -43,11 +43,44 @@
   let view: EditorView | null = null;
   let selectionSnapshot = $state<SelectionSnapshot | null>(null);
   let editorFocused = $state(false);
+  let minimapLines = $state<{ lineIndex: number; heading: boolean; width: number }[]>([]);
+  let minimapTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function recomputeMinimap() {
+    if (!view || !settings.showMinimap) {
+      if (minimapLines.length > 0) minimapLines = [];
+      return;
+    }
+    const doc = view.state.doc;
+    const total = doc.lines;
+    const maxSample = 220;
+    const step = Math.max(1, Math.ceil(total / maxSample));
+    const sampled: { lineIndex: number; heading: boolean; width: number }[] = [];
+    for (let ln = 1; ln <= total && sampled.length < maxSample; ln += step) {
+      const text = doc.line(ln).text.trimStart();
+      const heading = text.startsWith("# ") || text.startsWith("## ") || text.startsWith("### ");
+      const width = Math.min(100, Math.max(8, text.length * 1.4));
+      sampled.push({ lineIndex: ln - 1, heading, width });
+    }
+    minimapLines = sampled;
+  }
+
+  function scheduleMinimapUpdate() {
+    if (!settings.showMinimap) return;
+    if (minimapTimer !== null) clearTimeout(minimapTimer);
+    minimapTimer = setTimeout(() => {
+      minimapTimer = null;
+      recomputeMinimap();
+    }, 300);
+  }
 
   onMount(() => {
     view = createEditor(container, {
       content,
-      onChange,
+      onChange: (nextText) => {
+        onChange(nextText);
+        scheduleMinimapUpdate();
+      },
       onSelectionChange: (l, c, selLen, lineCount, snap) => {
         selectionSnapshot = snap ?? null;
         onCursorChange(l, c, selLen, lineCount, snap?.selWords ?? 0);
@@ -79,9 +112,13 @@
       const max = el.scrollHeight - el.clientHeight;
       onscrollProgress?.(max > 0 ? Math.min(100, Math.max(0, (el.scrollTop / max) * 100)) : 0);
     }, { passive: true });
+    if (settings.showMinimap) recomputeMinimap();
   });
 
-  onDestroy(() => { view?.destroy(); });
+  onDestroy(() => {
+    if (minimapTimer !== null) clearTimeout(minimapTimer);
+    view?.destroy();
+  });
 
   // Reconfigure editor live when appearance/behavior settings or theme change
   $effect(() => {
@@ -103,6 +140,8 @@
     const dark = isDark;
     const plainText = isPlainText;
     if (!view) return;
+    if (settings.showMinimap) scheduleMinimapUpdate();
+    else if (minimapLines.length > 0) minimapLines = [];
     reconfigureEditor(view, {
       wordWrap,
       lineNumbers,
@@ -445,16 +484,15 @@
   ></div>
 
   {#if settings.showMinimap}
-    {@const lines = content.split("\n")}
     <div class="minimap" aria-hidden="true" title="Click to jump">
-      {#each lines.slice(0, 220) as ln, i (i)}
+      {#each minimapLines as mm (mm.lineIndex)}
         <button
           type="button"
           class="mm-line"
-          class:heading={/^#{1,6}\s/.test(ln)}
-          style="width: {Math.min(100, Math.max(8, ln.trim().length * 1.4))}%"
-          aria-label="Jump to line {i + 1}"
-          onclick={() => jumpToLine(i)}
+          class:heading={mm.heading}
+          style="width: {mm.width}%"
+          aria-label="Jump to line {mm.lineIndex + 1}"
+          onclick={() => jumpToLine(mm.lineIndex)}
         ></button>
       {/each}
     </div>

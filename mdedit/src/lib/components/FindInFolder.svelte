@@ -25,6 +25,7 @@
   let error = $state("");
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let inputEl: HTMLInputElement | undefined = $state();
+  let visibleHitLimit = $state(120);
 
   $effect(() => {
     if (visible) setTimeout(() => inputEl?.focus(), 0);
@@ -42,6 +43,7 @@
     }
     searching = true;
     error = "";
+    visibleHitLimit = 120;
     try {
       results = await invoke<SearchResult[]>("find_in_folder", {
         folder: folderPath,
@@ -57,9 +59,12 @@
     }
   }
 
-  // Group results by file
+  // Cap visible hits for responsive DOM on large workspaces
+  const cappedResults = $derived(results.slice(0, visibleHitLimit));
+
+  // Group capped results by file
   const grouped = $derived(
-    results.reduce<Record<string, SearchResult[]>>((acc, r) => {
+    cappedResults.reduce<Record<string, SearchResult[]>>((acc, r) => {
       (acc[r.file] ??= []).push(r);
       return acc;
     }, {})
@@ -122,7 +127,7 @@
           <li class="file-group">
             <div class="file-name" title={file}>{shortPath(file)}</div>
             <ul class="hits">
-              {#each hits as hit (hit.line_number)}
+              {#each hits as hit (`${hit.line_number}-${hit.line_text}`)}
                 <li>
                   <button
                     class="hit"
@@ -137,6 +142,17 @@
             </ul>
           </li>
         {/each}
+        {#if results.length > visibleHitLimit}
+          <li class="file-group">
+            <button
+              type="button"
+              class="hit"
+              onclick={() => { visibleHitLimit += 120; }}
+            >
+              Show 120 more ({results.length - visibleHitLimit} remaining)…
+            </button>
+          </li>
+        {/if}
       </ul>
     {/if}
   </div>

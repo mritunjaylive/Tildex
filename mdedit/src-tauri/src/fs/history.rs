@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs as stdfs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::command;
 
@@ -42,7 +42,7 @@ fn snapshot_dir(file_path: &str) -> Result<PathBuf, String> {
     Ok(base.join("tildex").join("history").join(fnv1a_hex(file_path)))
 }
 
-fn read_meta_list(dir: &PathBuf) -> Vec<SnapshotMeta> {
+fn read_meta_list(dir: &Path) -> Vec<SnapshotMeta> {
     let meta_path = dir.join("meta.json");
     stdfs::read_to_string(&meta_path)
         .ok()
@@ -50,7 +50,7 @@ fn read_meta_list(dir: &PathBuf) -> Vec<SnapshotMeta> {
         .unwrap_or_default()
 }
 
-fn write_meta_list(dir: &PathBuf, items: &[SnapshotMeta]) -> Result<(), String> {
+fn write_meta_list(dir: &Path, items: &[SnapshotMeta]) -> Result<(), String> {
     let meta_path = dir.join("meta.json");
     let json = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
     stdfs::write(&meta_path, json).map_err(|e| e.to_string())
@@ -109,12 +109,13 @@ pub fn list_snapshots(file_path: String) -> Result<Vec<SnapshotMeta>, String> {
 
 /// Compute line-by-line diff between a stored snapshot and current document content.
 #[command]
-pub fn get_snapshot_diff(
+pub async fn get_snapshot_diff(
     file_path: String,
     snapshot_id: String,
     current_content: String,
 ) -> Result<SnapshotDiffResult, String> {
-    let dir = snapshot_dir(&file_path)?;
+    tokio::task::spawn_blocking(move || {
+        let dir = snapshot_dir(&file_path)?;
     let snap_path = dir.join(format!("{snapshot_id}.md"));
     let snapshot_content = stdfs::read_to_string(&snap_path).map_err(|e| e.to_string())?;
 
@@ -215,4 +216,7 @@ pub fn get_snapshot_diff(
         diff_lines,
         truncated: false,
     })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

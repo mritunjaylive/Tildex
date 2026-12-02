@@ -1,5 +1,6 @@
 <script lang="ts">
   import { fade, fly } from "svelte/transition";
+  import { invoke } from "@tauri-apps/api/core";
   import { settings } from "../stores/settings";
   import { toast } from "../stores/toast";
 
@@ -42,31 +43,20 @@
       : `${instructionMap[task]}\n\n${text}`;
 
     const base = ($settings.aiBaseUrl || "http://localhost:11434/v1").replace(/\/+$/, "");
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if ($settings.aiApiKey.trim()) {
-      headers.Authorization = `Bearer ${$settings.aiApiKey.trim()}`;
-    }
 
     loading = true;
     try {
-      const resp = await fetch(`${base}/chat/completions`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model: $settings.aiModel || "llama3.2",
-          messages: [
-            { role: "system", content: "You are an expert Markdown writing assistant. Return clean Markdown only." },
-            { role: "user", content: prompt },
-          ],
-          temperature: 0.3,
-        }),
+      resultText = await invoke<string>("ai_chat_completion", {
+        baseUrl: base,
+        model: $settings.aiModel || "llama3.2",
+        apiKey: $settings.aiApiKey.trim(),
+        messages: [
+          { role: "system", content: "You are an expert Markdown writing assistant. Return clean Markdown only." },
+          { role: "user", content: prompt },
+        ],
+        temperature: 0.3,
+        maxTokens: 1024,
       });
-      if (!resp.ok) {
-        const errBody = await resp.text();
-        throw new Error(`HTTP ${resp.status}: ${errBody.slice(0, 180)}`);
-      }
-      const data = await resp.json();
-      resultText = data?.choices?.[0]?.message?.content ?? "";
       if (!resultText) throw new Error("Empty completion returned by endpoint.");
     } catch (e) {
       errorMsg = `AI request failed (${base}). Configure an OpenAI-compatible or local Ollama endpoint in Settings. ${e}`;

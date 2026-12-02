@@ -52,7 +52,8 @@
   let styleEl: HTMLStyleElement | null = null;
   let version = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  const DEBOUNCE_MS = 30;
+  const BASE_DEBOUNCE_MS = 140;
+  const LARGE_DOC_DEBOUNCE_MS = 250;
   let initializedDocId = "";
 
   async function doFullRender() {
@@ -77,10 +78,11 @@
       doFullRender();
       return;
     }
+    const delay = content.length > 50_000 ? LARGE_DOC_DEBOUNCE_MS : BASE_DEBOUNCE_MS;
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
       doIncrementalRender();
-    }, DEBOUNCE_MS);
+    }, delay);
   }
 
   function handleClick(e: MouseEvent) {
@@ -496,7 +498,7 @@
   }
 
   .centered .preview-content {
-    max-width: 780px;
+    max-width: 72ch;
     width: 100%;
     margin: 0 auto;
   }

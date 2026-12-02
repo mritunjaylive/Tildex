@@ -223,10 +223,10 @@
   --ui-tree-py: 3px;
 }
 
-:root[data-frosted="true"] .sidebar {
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  background: color-mix(in srgb, var(--color-sidebar-bg) 78%, transparent) !important;
+:root[data-reduced-motion="false"][data-frosted="true"] .sidebar {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--color-sidebar-bg) 82%, transparent) !important;
 }
 
 :root[data-reduced-motion="true"] *,

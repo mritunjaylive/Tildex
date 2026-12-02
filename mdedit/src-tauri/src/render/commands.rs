@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use tauri::command;
 
-use super::{render_changed_blocks, render_full, RenderedBlock};
+use super::{clear_doc_cache as remove_doc_cache, render_changed_blocks, render_full, RenderedBlock};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RenderRequest {
@@ -46,4 +46,9 @@ pub async fn render_blocks(req: RenderRequest) -> Result<RenderResponse, String>
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+#[command]
+pub fn clear_doc_cache(doc_id: String) {
+    remove_doc_cache(&doc_id);
 }

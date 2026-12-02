@@ -27,6 +27,7 @@ function createWorkspaceStore() {
     async openFolder(path: string) {
       update((s) => ({ ...s, folderPath: path, loading: true }));
       try {
+        await invoke("set_approved_workspace", { path });
         const entries = await invoke<DirEntry[]>("list_directory", { path });
         set({ folderPath: path, entries, loading: false });
       } catch (e) {
@@ -44,6 +45,7 @@ function createWorkspaceStore() {
       }
     },
     close() {
+      invoke("set_approved_workspace", { path: null }).catch(() => {});
       set({ folderPath: null, entries: [], loading: false });
     },
     async loadSubdir(path: string): Promise<DirEntry[]> {

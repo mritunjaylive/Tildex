@@ -84,12 +84,10 @@
     display: flex;
     flex-direction: column;
     background: var(--color-sidebar-bg);
-    border-left: 1px solid var(--color-border);
-    width: 210px;
-    min-width: 180px;
-    max-width: 260px;
+    width: 100%;
+    flex: 1;
+    min-height: 0;
     overflow: hidden;
-    flex-shrink: 0;
   }
 
   .outline-header {

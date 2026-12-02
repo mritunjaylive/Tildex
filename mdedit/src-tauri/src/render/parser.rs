@@ -29,12 +29,44 @@ pub struct RenderedBlock {
     pub html: String,
 }
 
-/// Per-document block cache: maps block index → (raw markdown source, rendered html)
-type BlockCache = HashMap<usize, (String, String)>;
+/// Per-document block cache: tracks abbreviation fingerprint + maps block index -> (raw markdown source, rendered html)
+#[derive(Default)]
+struct DocBlockCache {
+    abbr_fingerprint: u64,
+    blocks: HashMap<usize, (String, String)>,
+}
 
 /// Global block cache keyed by a document id (tab id / file path hash)
-static BLOCK_CACHE: once_cell::sync::Lazy<Mutex<HashMap<String, BlockCache>>> =
+static BLOCK_CACHE: once_cell::sync::Lazy<Mutex<HashMap<String, DocBlockCache>>> =
     once_cell::sync::Lazy::new(|| Mutex::new(HashMap::new()));
+
+fn fingerprint_abbrs(abbrs: &HashMap<String, String>) -> u64 {
+    if abbrs.is_empty() {
+        return 0;
+    }
+    let mut pairs: Vec<(&str, &str)> = abbrs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    pairs.sort_unstable();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for (k, v) in pairs {
+        for b in k.as_bytes().iter().chain([0xff].iter()).chain(v.as_bytes().iter()) {
+            hash ^= *b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xfe;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Evict cached blocks when a document tab closes to avoid unbounded memory growth.
+pub fn clear_doc_cache(doc_id: &str) {
+    if let Ok(mut cache) = BLOCK_CACHE.lock() {
+        cache.remove(doc_id);
+    }
+}
 
 /// Split a markdown document into top-level blocks.
 /// Each block is a slice of lines corresponding to one top-level element.
@@ -243,13 +275,7 @@ fn try_render_callout(inner: &[Event<'_>]) -> Option<String> {
         return None;
     }
     let text_idx = match inner.get(1) {
-        Some(Event::Text(t)) => {
-            if parse_callout_marker(t).is_some() {
-                1
-            } else {
-                return None;
-            }
-        }
+        Some(Event::Text(t)) if parse_callout_marker(t).is_some() => 1,
         _ => return None,
     };
 
@@ -260,7 +286,7 @@ fn try_render_callout(inner: &[Event<'_>]) -> Option<String> {
 
     let mut body_events: Vec<Event<'_>> = Vec::with_capacity(inner.len());
     let mut skip_empty_first_para = false;
-    let mut iter = inner.iter().cloned().enumerate();
+    let iter = inner.iter().cloned().enumerate();
 
     // Check if first paragraph only held the `[!KIND]` marker (+ optional SoftBreak)
     if remainder.is_empty() {
@@ -279,7 +305,7 @@ fn try_render_callout(inner: &[Event<'_>]) -> Option<String> {
         }
     } else {
         let mut drop_next_softbreak = false;
-        while let Some((idx, ev)) = iter.next() {
+        for (idx, ev) in iter {
             if idx == text_idx {
                 if !remainder.is_empty() {
                     body_events.push(Event::Text(remainder.to_string().into()));
@@ -414,7 +440,7 @@ fn apply_abbreviations_to_plain(plain: &str, abbrs: &HashMap<String, String>) ->
         return vec![Event::Text(plain.to_string().into())];
     }
     let mut keys: Vec<&String> = abbrs.keys().collect();
-    keys.sort_by(|a, b| b.len().cmp(&a.len()));
+    keys.sort_by_key(|a| std::cmp::Reverse(a.len()));
 
     let mut out: Vec<Event<'static>> = Vec::new();
     let bytes = plain.as_bytes();
@@ -972,15 +998,16 @@ fn render_snippet_with_abbrs(markdown: &str, abbrs: &HashMap<String, String>) ->
 /// Returns all blocks with rendered HTML.
 pub fn render_full(doc_id: &str, source: &str) -> Vec<RenderedBlock> {
     let abbrs = extract_abbreviations(source);
+    let abbr_fp = fingerprint_abbrs(&abbrs);
     let block_sources = split_into_blocks(source);
     let mut rendered: Vec<RenderedBlock> = Vec::new();
-    let mut new_cache: BlockCache = HashMap::new();
+    let mut new_blocks: HashMap<usize, (String, String)> = HashMap::new();
 
     for (idx, (line_start, line_end, content)) in block_sources.iter().enumerate() {
         let html_raw = render_snippet_with_abbrs(content, &abbrs);
         let html = sanitize(&html_raw);
 
-        new_cache.insert(idx, (content.clone(), html.clone()));
+        new_blocks.insert(idx, (content.clone(), html.clone()));
         rendered.push(RenderedBlock {
             index: idx,
             line_start: *line_start,
@@ -991,16 +1018,23 @@ pub fn render_full(doc_id: &str, source: &str) -> Vec<RenderedBlock> {
 
     // Update cache
     if let Ok(mut cache) = BLOCK_CACHE.lock() {
-        cache.insert(doc_id.to_string(), new_cache);
+        cache.insert(
+            doc_id.to_string(),
+            DocBlockCache {
+                abbr_fingerprint: abbr_fp,
+                blocks: new_blocks,
+            },
+        );
     }
 
     rendered
 }
 
-/// Incremental render — only re-renders blocks whose source has changed.
+/// Incremental render — only re-renders blocks whose source (or abbreviation definitions) changed.
 /// Returns only the changed blocks.
 pub fn render_changed_blocks(doc_id: &str, source: &str) -> Vec<RenderedBlock> {
     let abbrs = extract_abbreviations(source);
+    let abbr_fp = fingerprint_abbrs(&abbrs);
     let block_sources = split_into_blocks(source);
     let mut changed: Vec<RenderedBlock> = Vec::new();
 
@@ -1009,16 +1043,17 @@ pub fn render_changed_blocks(doc_id: &str, source: &str) -> Vec<RenderedBlock> {
         Err(_) => return render_full(doc_id, source),
     };
 
-    let cache = cache_guard.entry(doc_id.to_string()).or_default();
+    let doc_cache = cache_guard.entry(doc_id.to_string()).or_default();
+    let abbrs_changed = doc_cache.abbr_fingerprint != abbr_fp;
+    doc_cache.abbr_fingerprint = abbr_fp;
 
     // Remove stale blocks (document got shorter)
     let new_count = block_sources.len();
-    cache.retain(|k, _| *k < new_count);
+    doc_cache.blocks.retain(|k, _| *k < new_count);
 
     for (idx, (line_start, line_end, content)) in block_sources.iter().enumerate() {
-        // Re-render blocks when content changed or abbreviations exist
-        if abbrs.is_empty() {
-            if let Some((cached_src, _cached_html)) = cache.get(&idx) {
+        if !abbrs_changed {
+            if let Some((cached_src, _cached_html)) = doc_cache.blocks.get(&idx) {
                 if *cached_src == *content {
                     continue;
                 }
@@ -1029,7 +1064,7 @@ pub fn render_changed_blocks(doc_id: &str, source: &str) -> Vec<RenderedBlock> {
         let html_raw = render_snippet_with_abbrs(content, &abbrs);
         let html = sanitize(&html_raw);
 
-        cache.insert(idx, (content.clone(), html.clone()));
+        doc_cache.blocks.insert(idx, (content.clone(), html.clone()));
         changed.push(RenderedBlock {
             index: idx,
             line_start: *line_start,
@@ -1139,5 +1174,25 @@ mod tests {
         assert!(joined.contains("<input"));
         assert!(joined.contains(r#"type="checkbox""#));
         assert!(joined.contains("checked"));
+    }
+
+    #[test]
+    fn test_incremental_abbr_cache_reuse_and_eviction() {
+        let src1 = "*[API]: App Interface\n\nParagraph one with API.\n\nParagraph two.";
+        let initial = render_full("abbr_cache_doc", src1);
+        assert_eq!(initial.len(), 3);
+
+        // Editing only the second paragraph should reuse block 1 (containing API) and block 0
+        let src2 = "*[API]: App Interface\n\nParagraph one with API.\n\nParagraph two updated.";
+        let changed = render_changed_blocks("abbr_cache_doc", src2);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].index, 2);
+
+        // Changing the abbreviation definition must invalidate and re-render all blocks
+        let src3 = "*[API]: Application Interface\n\nParagraph one with API.\n\nParagraph two updated.";
+        let all_changed = render_changed_blocks("abbr_cache_doc", src3);
+        assert_eq!(all_changed.len(), 3);
+
+        clear_doc_cache("abbr_cache_doc");
     }
 }

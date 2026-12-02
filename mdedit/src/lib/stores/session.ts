@@ -7,7 +7,7 @@ export interface SessionTab {
   id: string;
   filePath: string | null;
   title: string;
-  content: string;
+  content?: string;
 }
 
 export interface Session {
@@ -21,12 +21,17 @@ const LEGACY_KEY = "mdedit_session";
 
 export function saveSession(session: Session): void {
   try {
-    // Don't store content for file-backed tabs to avoid hitting localStorage quota
-    const slimTabs = session.tabs.map(t => ({
-      ...t,
-      content: t.filePath ? "" : t.content,
+    // Persist metadata only; unsaved content uses .tildex_recovery_* recovery files on disk
+    const slimTabs: SessionTab[] = session.tabs.map((t) => ({
+      id: t.id,
+      filePath: t.filePath,
+      title: t.title,
     }));
-    localStorage.setItem(KEY, JSON.stringify({ ...session, tabs: slimTabs }));
+    localStorage.setItem(KEY, JSON.stringify({
+      tabs: slimTabs,
+      activeTabId: session.activeTabId,
+      workspaceFolder: session.workspaceFolder,
+    }));
   } catch {
     // Ignore quota errors
   }

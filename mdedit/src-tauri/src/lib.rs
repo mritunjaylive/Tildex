@@ -41,9 +41,10 @@ async fn open_mini_preview(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window("mini-preview") {
         let _ = existing.unminimize();
         let _ = existing.set_focus();
+        let _ = app.emit("mini-preview-opened", ());
         return Ok(());
     }
-    tauri::WebviewWindowBuilder::new(
+    let win = tauri::WebviewWindowBuilder::new(
         &app,
         "mini-preview",
         tauri::WebviewUrl::App("index.html?mini=1".into()),
@@ -53,6 +54,13 @@ async fn open_mini_preview(app: tauri::AppHandle) -> Result<(), String> {
     .always_on_top(true)
     .build()
     .map_err(|e| e.to_string())?;
+    let app_clone = app.clone();
+    win.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            let _ = app_clone.emit("mini-preview-closed", ());
+        }
+    });
+    let _ = app.emit("mini-preview-opened", ());
     Ok(())
 }
 
@@ -101,29 +109,47 @@ fn strip_win_verbatim(p: PathBuf) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let approved_paths = fs::commands::ApprovedPaths::new();
+    approved_paths.seed_recent_files();
+
     tauri::Builder::default()
         .manage(PendingOpenFile(Mutex::new(None)))
         .manage(PendingOpenFolder(Mutex::new(None)))
         .manage(PendingStdin(Mutex::new(None)))
+        .manage(approved_paths)
+        .manage(os::ApprovedUpdateState::default())
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
             let cwd_path = PathBuf::from(&cwd);
+            let approved = app.state::<fs::commands::ApprovedPaths>();
             for arg in argv.into_iter().skip(1) {
                 if let Some((is_dir, path_str)) = parse_deep_link(&arg) {
                     if is_dir {
+                        let _ = approved.set_workspace(Some(&path_str));
+                        let _ = app.asset_protocol_scope().allow_directory(&path_str, true);
                         let _ = app.emit("open-folder-arg", OpenPathPayload { path: path_str });
                     } else {
+                        let _ = approved.approve_file(&path_str);
+                        if let Some(parent) = Path::new(&path_str).parent() {
+                            let _ = app.asset_protocol_scope().allow_directory(parent, false);
+                        }
                         let _ = app.emit("open-file-arg", OpenPathPayload { path: path_str });
                     }
                 } else if let Some(resolved) = resolve_cli_path(&arg, Some(&cwd_path)) {
                     let is_dir = resolved.is_dir();
                     let path_str = strip_win_verbatim(resolved);
                     if is_dir {
+                        let _ = approved.set_workspace(Some(&path_str));
+                        let _ = app.asset_protocol_scope().allow_directory(&path_str, true);
                         let _ = app.emit("open-folder-arg", OpenPathPayload { path: path_str });
                     } else {
+                        let _ = approved.approve_file(&path_str);
+                        if let Some(parent) = Path::new(&path_str).parent() {
+                            let _ = app.asset_protocol_scope().allow_directory(parent, false);
+                        }
                         let _ = app.emit("open-file-arg", OpenPathPayload { path: path_str });
                     }
                 }
@@ -141,7 +167,10 @@ pub fn run() {
             // Render commands
             render::commands::render_markdown,
             render::commands::render_blocks,
+            render::commands::clear_doc_cache,
             // File system commands
+            fs::commands::set_approved_workspace,
+            fs::commands::approve_path,
             fs::commands::read_file,
             fs::commands::write_file,
             fs::commands::save_recovery,
@@ -196,6 +225,7 @@ pub fn run() {
             os::unregister_context_menu,
             os::check_github_update,
             os::download_and_install_update,
+            os::ai_chat_completion,
         ])
         .setup(|app| {
             // Ensure Windows taskbar & Alt+Tab show the Tildex icon reliably even with `decorations: false`
@@ -240,11 +270,21 @@ pub fn run() {
             }
 
             if let Some(folder_path) = &startup_folder {
+                let approved = app.state::<fs::commands::ApprovedPaths>();
+                let _ = approved.set_workspace(Some(folder_path));
+                let _ = app.asset_protocol_scope().allow_directory(folder_path, true);
                 if let Ok(mut pending) = app.state::<PendingOpenFolder>().0.lock() {
                     *pending = Some(folder_path.clone());
                 }
             }
             if let Some(first_file) = startup_files.first() {
+                let approved = app.state::<fs::commands::ApprovedPaths>();
+                for sf in &startup_files {
+                    let _ = approved.approve_file(sf);
+                    if let Some(parent) = Path::new(sf).parent() {
+                        let _ = app.asset_protocol_scope().allow_directory(parent, false);
+                    }
+                }
                 if let Ok(mut pending) = app.state::<PendingOpenFile>().0.lock() {
                     *pending = Some(first_file.clone());
                 }

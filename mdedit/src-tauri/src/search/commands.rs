@@ -31,8 +31,9 @@ pub struct WorkspaceIndex {
 
 /// Build a lightweight index of all markdown notes, tags, and `[[wiki-links]]` in a workspace folder.
 #[command]
-pub fn build_workspace_index(folder: String) -> Result<WorkspaceIndex, String> {
-    let root = Path::new(&folder);
+pub async fn build_workspace_index(folder: String) -> Result<WorkspaceIndex, String> {
+    tokio::task::spawn_blocking(move || {
+        let root = Path::new(&folder);
     let mut notes: Vec<NoteIndexEntry> = Vec::new();
 
     let re_wiki = regex::Regex::new(r"\[\[([^\[\]\n|]+)(?:\|[^\[\]\n]+)?\]\]").map_err(|e| e.to_string())?;
@@ -144,8 +145,11 @@ pub fn build_workspace_index(folder: String) -> Result<WorkspaceIndex, String> {
         }
     }
 
-    notes.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    notes.sort_by_key(|a| a.name.to_lowercase());
     Ok(WorkspaceIndex { notes })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -157,7 +161,7 @@ pub struct SearchResult {
 
 /// Search for a pattern across all markdown files in a folder.
 #[command]
-pub fn find_in_folder(
+pub async fn find_in_folder(
     folder: String,
     query: String,
     case_sensitive: bool,
@@ -166,6 +170,8 @@ pub fn find_in_folder(
     if query.is_empty() {
         return Ok(vec![]);
     }
+
+    tokio::task::spawn_blocking(move || {
 
     // Escape the query if not using regex mode
     let pattern = if use_regex {
@@ -226,4 +232,7 @@ pub fn find_in_folder(
     }
 
     Ok(results)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
