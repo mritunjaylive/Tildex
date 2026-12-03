@@ -5,6 +5,7 @@
   import type { PreviewStyle } from "../stores/settings";
   import { workspaceIndex } from "../stores/workspaceIndex";
   import ImageLightbox from "./ImageLightbox.svelte";
+  import ContextMenu, { type ContextMenuItem } from "./ContextMenu.svelte";
 
   interface Props {
     docId: string;
@@ -21,6 +22,8 @@
     onscrollProgress?: (pct: number) => void;
     onpreviewScroll?: (el: HTMLElement) => void;
     oneditPlainText?: () => void;
+    oncopyHtml?: () => void;
+    onprintPdf?: () => void;
     containerEl?: HTMLElement | undefined;
   }
 
@@ -39,6 +42,8 @@
     onscrollProgress,
     onpreviewScroll,
     oneditPlainText,
+    oncopyHtml,
+    onprintPdf,
     containerEl = $bindable(),
   }: Props = $props();
 
@@ -47,6 +52,50 @@
   let lightboxSrc = $state<string | null>(null);
   let lightboxAlt = $state("");
   let hoverCard = $state<{ x: number; y: number; title: string; snippet: string } | null>(null);
+  let previewCtx = $state<{ x: number; y: number; selectedText: string; line: number | null } | null>(null);
+
+  function openPreviewContextMenu(e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const selectedText = window.getSelection()?.toString() ?? "";
+    const line = getSourceLineFromClick(e);
+    previewCtx = { x: e.clientX, y: e.clientY, selectedText, line };
+  }
+
+  const previewCtxItems = $derived.by((): ContextMenuItem[] => {
+    const sel = previewCtx?.selectedText ?? "";
+    const line = previewCtx?.line ?? null;
+    return [
+      {
+        id: "copy-sel",
+        label: "Copy Selection",
+        shortcut: "Ctrl+C",
+        icon: "copy",
+        disabled: sel.length === 0,
+        action: () => { if (sel) navigator.clipboard?.writeText(sel).catch(() => {}); },
+      },
+      {
+        id: "copy-html",
+        label: "Copy Rendered HTML",
+        icon: "code",
+        action: () => { oncopyHtml?.(); },
+      },
+      {
+        id: "jump-line",
+        label: line !== null ? `Jump to Source Line (${line + 1})` : "Jump to Source Line",
+        icon: "jump",
+        disabled: line === null,
+        action: () => { if (line !== null) onjumpToLine?.({ line }); },
+      },
+      { divider: true },
+      {
+        id: "print-pdf",
+        label: "Print / Export PDF…",
+        icon: "print",
+        action: () => { onprintPdf?.(); },
+      },
+    ];
+  });
 
   let container: HTMLElement;
   let styleEl: HTMLStyleElement | null = null;
@@ -255,6 +304,7 @@
   role="region"
   bind:this={containerEl}
   onscroll={handleScroll}
+  oncontextmenu={openPreviewContextMenu}
 >
   <div class="print-page-spacer-top" aria-hidden="true">
     <div class="print-spacer-row"><div class="print-spacer-cell">&nbsp;</div></div>
@@ -333,6 +383,14 @@
   src={lightboxSrc}
   alt={lightboxAlt}
   onclose={() => { lightboxSrc = null; }}
+/>
+
+<ContextMenu
+  visible={previewCtx !== null}
+  x={previewCtx?.x ?? 0}
+  y={previewCtx?.y ?? 0}
+  items={previewCtxItems}
+  onclose={() => { previewCtx = null; }}
 />
 
 <style>

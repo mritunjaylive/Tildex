@@ -59,6 +59,8 @@ export interface Settings {
   livePreview: boolean;
   spellCheck: boolean;
   scrollSync: boolean;
+  autoSave: boolean;
+  autoSaveDelayMs: number;
   keymapMode: KeymapMode;
   vimMode?: boolean;        // legacy alias preserved during migration
   customCss: string;
@@ -128,6 +130,8 @@ const DEFAULTS: Settings = {
   livePreview: false,
   spellCheck: true,
   scrollSync: true,
+  autoSave: false,
+  autoSaveDelayMs: 1500,
   keymapMode: "default",
   customCss: "",
 

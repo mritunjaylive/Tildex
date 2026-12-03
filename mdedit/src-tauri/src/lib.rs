@@ -1,6 +1,7 @@
 mod export;
 mod fs;
 mod git;
+pub mod mcp;
 mod os;
 mod render;
 mod search;
@@ -109,6 +110,9 @@ fn strip_win_verbatim(p: PathBuf) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if std::env::args().skip(1).any(|a| a == "--portable") {
+        fs::enable_portable_mode();
+    }
     let approved_paths = fs::commands::ApprovedPaths::new();
     approved_paths.seed_recent_files();
 
@@ -226,6 +230,8 @@ pub fn run() {
             os::check_github_update,
             os::download_and_install_update,
             os::ai_chat_completion,
+            os::reveal_in_explorer,
+            os::get_executable_path,
         ])
         .setup(|app| {
             // Ensure Windows taskbar & Alt+Tab show the Tildex icon reliably even with `decorations: false`

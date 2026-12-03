@@ -3,6 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { emit, listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import { open as openDialog, save as saveDialog, ask } from "@tauri-apps/plugin-dialog";
 
   import Toolbar from "./lib/components/Toolbar.svelte";
@@ -100,10 +101,12 @@
   let aiSourceText = $state("");
   let aiHasSelection = $state(false);
   let showPlugins = $state(false);
+  let showShortcuts = $state(false);
 
   // Undo Timeline checkpoints per tab & Pomodoro Timer & Voice Dictation
   let undoCheckpointsMap = $state(new Map<string, UndoCheckpoint[]>());
   let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
+  let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let pomoRunning = $state(false);
   let pomoMode = $state<"work" | "break">("work");
   let pomoSecondsLeft = $state(25 * 60);
@@ -370,6 +373,7 @@
       if (recoveryInterval) clearInterval(recoveryInterval);
       if (sessionSaveTimer) clearTimeout(sessionSaveTimer);
       if (checkpointTimer) clearTimeout(checkpointTimer);
+      if (autoSaveTimer) clearTimeout(autoSaveTimer);
       if (statsTimer) clearTimeout(statsTimer);
       if (pomoInterval) clearInterval(pomoInterval);
       speechRec?.stop?.();
@@ -462,11 +466,51 @@
     queueSessionSave();
   }
 
-  async function handleSaveFile() {
-    const tab = tabsStore.getActive();
+  async function closeOtherTabsWithConfirm(keepTabId: string) {
+    const others = tabs.filter((t) => t.id !== keepTabId);
+    for (const t of others) {
+      if (t.isDirty) {
+        const yes = await ask(`"${t.title}" has unsaved changes. Close anyway?`, {
+          title: "Unsaved Changes",
+          kind: "warning",
+        });
+        if (!yes) return;
+      }
+    }
+    for (const t of others) {
+      tabsStore.closeTab(t.id);
+      invoke("clear_doc_cache", { docId: t.id }).catch(() => {});
+    }
+    queueSessionSave();
+  }
+
+  function closeSavedTabs() {
+    const saved = tabs.filter((t) => !t.isDirty);
+    for (const t of saved) {
+      tabsStore.closeTab(t.id);
+      invoke("clear_doc_cache", { docId: t.id }).catch(() => {});
+    }
+    queueSessionSave();
+  }
+
+  function copyFilePath(path: string) {
+    navigator.clipboard?.writeText(path).then(() => {
+      toast.success("Copied file path");
+    }).catch(() => {});
+  }
+
+  function revealFileInExplorer(path: string) {
+    invoke("reveal_in_explorer", { path }).catch((e) => toast.error(`Reveal failed: ${e}`));
+  }
+
+  async function saveTabById(tabId: string) {
+    const tab = tabs.find((t) => t.id === tabId);
     if (!tab) return;
-    if (!tab.filePath) { await handleSaveFileAs(); return; }
-    saveStatus = "saving";
+    if (!tab.filePath) {
+      if (tab.id === activeId) await handleSaveFileAs();
+      return;
+    }
+    if (tab.id === activeId) saveStatus = "saving";
     try {
       await invoke("write_file", { path: tab.filePath, content: tab.content });
       tabsStore.markSaved(tab.id, tab.filePath);
@@ -475,12 +519,35 @@
       await mirrorToSyncFolder(tab.filePath, tab.content);
       await runOnSavePlugins($settings.plugins, makePluginContext());
       if ($workspace.folderPath) workspaceIndex.refresh($workspace.folderPath);
-      saveStatus = "saved";
+      if (tab.id === activeId) saveStatus = "saved";
     } catch (e) {
       toast.error(`Save failed: ${e}`);
-      saveStatus = "unsaved";
+      if (tab.id === activeId) saveStatus = "unsaved";
     }
     queueSessionSave();
+  }
+
+  async function handleSaveFile() {
+    if (!activeId) return;
+    await saveTabById(activeId);
+  }
+
+  async function handleExitApp() {
+    const dirtyTabs = tabs.filter((t) => t.isDirty);
+    if (dirtyTabs.length > 0) {
+      const names = dirtyTabs.map((t) => t.title).slice(0, 5).join(", ");
+      const more = dirtyTabs.length > 5 ? ` (+${dirtyTabs.length - 5} more)` : "";
+      const yes = await ask(
+        `You have ${dirtyTabs.length} unsaved tab${dirtyTabs.length === 1 ? "" : "s"} (${names}${more}). Exit without saving?`,
+        { title: "Unsaved Changes", kind: "warning" },
+      );
+      if (!yes) return;
+    }
+    try {
+      await getCurrentWindow().close();
+    } catch {
+      window.close();
+    }
   }
 
   async function handleSaveFileAs() {
@@ -1236,6 +1303,18 @@
 
   function handleKeydown(e: KeyboardEvent) {
     const ctrl = e.ctrlKey || e.metaKey;
+    if (!import.meta.env.DEV) {
+      const lower = e.key.toLowerCase();
+      if (
+        e.key === "F5" ||
+        e.key === "F12" ||
+        (ctrl && !e.altKey && lower === "r") ||
+        (ctrl && e.shiftKey && lower === "i")
+      ) {
+        e.preventDefault();
+        return;
+      }
+    }
     if (matchesShortcut(e, "newTab", () => ctrl && !e.shiftKey && e.key === "t")) { e.preventDefault(); tabsStore.newTab(); queueSessionSave(); return; }
     if (matchesShortcut(e, "save", () => ctrl && !e.shiftKey && e.key === "s")) { e.preventDefault(); handleSaveFile(); return; }
     if (matchesShortcut(e, "quickOpen", () => ctrl && !e.shiftKey && e.key === "p")) { e.preventDefault(); showQuickOpen = true; return; }
@@ -1251,6 +1330,10 @@
     if (ctrl && !e.shiftKey && e.key === "f") { e.preventDefault(); showFind = !showFind; showFindInFolder = false; }
     if (ctrl && e.shiftKey && e.key === "F") { e.preventDefault(); showFindInFolder = !showFindInFolder; showFind = false; }
     if (ctrl && e.shiftKey && e.key === ",") { e.preventDefault(); showSettings = true; }
+    if ((ctrl && !e.shiftKey && e.key === "/") || e.key === "F1") {
+      e.preventDefault();
+      showShortcuts = !showShortcuts;
+    }
   }
 
   function cycleViewMode() {
@@ -1294,6 +1377,15 @@
         undoCheckpointsMap = nextMap;
       }
     }, 3000);
+
+    // Debounced auto-save for already-saved files on disk
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    if ($settings.autoSave && activeTab?.filePath) {
+      const delay = Math.max(500, $settings.autoSaveDelayMs || 1500);
+      autoSaveTimer = setTimeout(() => {
+        saveTabById(tabId);
+      }, delay);
+    }
   }
 
   // ── Scroll sync ───────────────────────────────────────────────────────────
@@ -1461,6 +1553,7 @@
         toast.error(`Failed to remove context menu: ${e}`);
       }
     } },
+    { id: "shortcuts",     label: "Keyboard Shortcuts Cheatsheet", shortcut: "Ctrl+/", action: () => { showShortcuts = true; } },
     { id: "about",         label: "About Tildex",           action: () => { showAbout = true; } },
     { id: "close-tab",      label: "Close Tab",              shortcut: "Ctrl+W",         action: () => { if (activeId) closeTabWithConfirm(activeId); } },
   ];
@@ -1486,6 +1579,7 @@
   on:keydown={handleKeydown}
   on:mousemove={onMouseMove}
   on:mouseup={stopDrag}
+  on:contextmenu={(e) => { e.preventDefault(); }}
 />
 
 {#if isMiniWindow}
@@ -1513,14 +1607,21 @@
       sidebarVisible={$settings.sidebarVisible}
       inspectorOpen={inspectorTab !== null}
       hasSplitPane={secondaryTab !== null}
+      autoSave={$settings.autoSave}
+      {recentFiles}
       onformat={(d) => editorRef?.dispatchFormat(d.type)}
       onundo={() => editorRef?.triggerUndo()}
       onredo={() => editorRef?.triggerRedo()}
       onnewFile={() => tabsStore.newTab()}
       onopenTemplates={() => { showTemplates = true; }}
       onopenFile={() => handleOpenFile()}
+      onopenFolder={handleOpenFolder}
+      onopenRecent={(fp) => handleOpenFile(fp)}
       onsaveFile={handleSaveFile}
       onsaveFileAs={handleSaveFileAs}
+      ontoggleAutoSave={() => settings.update(s => ({ ...s, autoSave: !s.autoSave }))}
+      oncloseTab={() => { if (activeId) closeTabWithConfirm(activeId); }}
+      onexitApp={handleExitApp}
       oncopyHtml={handleCopyHtml}
       onexportHtml={handleExportHtml}
       onexportDocx={() => handleExportFormat("docx")}
@@ -1555,6 +1656,7 @@
       onopenWelcome={handleOpenWelcome}
       onopenSampleMarkdown={handleOpenSampleShowcase}
       onopenUserGuide={handleOpenUserGuide}
+      onopenShortcuts={() => { showShortcuts = true; }}
       onopenAbout={() => { showAbout = true; }}
     />
 
@@ -1563,6 +1665,10 @@
       activeTabId={activeId}
       onselectTab={(d) => { activeTabId.set(d.id); editorRef?.setContent(tabs.find(t => t.id === d.id)?.content ?? ""); }}
       oncloseTab={(d) => closeTabWithConfirm(d.id)}
+      oncloseOtherTabs={(d) => closeOtherTabsWithConfirm(d.id)}
+      oncloseSavedTabs={closeSavedTabs}
+      oncopyPath={(d) => copyFilePath(d.path)}
+      onrevealInExplorer={(d) => revealFileInExplorer(d.path)}
       onnewTab={() => { tabsStore.newTab(); queueSessionSave(); }}
       onreorderTab={(d) => { tabsStore.reorderTab(d.fromIndex, d.toIndex); queueSessionSave(); }}
     />
@@ -1702,6 +1808,8 @@
               {isDark}
               {isPlainText}
               oneditPlainText={() => settings.update(s => ({ ...s, viewMode: s.viewMode === "preview" ? "split" : "editor" }))}
+              oncopyHtml={handleCopyHtml}
+              onprintPdf={handlePrintPdf}
               onjumpToLine={(d) => jumpToLine(d.line)}
               ontoggleTask={(d) => editorRef?.toggleTaskAt(d.lineStart, d.lineEnd, d.indexInBlock, d.checked)}
               onopenWikiLink={(d) => handleOpenWikiLink(d.target)}
@@ -1845,7 +1953,12 @@
 <!-- Overlays (lazy-loaded on first open to minimize startup bundle cost) -->
 {#if showSettings}
   {#await lazyComp("SettingsPanel", () => import("./lib/components/SettingsPanel.svelte")) then SettingsPanel}
-    <SettingsPanel visible={true} onclose={() => { showSettings = false; }} onopenAbout={() => { showAbout = true; }} />
+    <SettingsPanel
+      visible={true}
+      workspaceFolder={$workspace.folderPath}
+      onclose={() => { showSettings = false; }}
+      onopenAbout={() => { showAbout = true; }}
+    />
   {/await}
 {/if}
 {#if showAbout}
@@ -2042,6 +2155,14 @@
       visible={true}
       onrunPlugin={handleRunPlugin}
       onclose={() => { showPlugins = false; }}
+    />
+  {/await}
+{/if}
+{#if showShortcuts}
+  {#await lazyComp("ShortcutsModal", () => import("./lib/components/ShortcutsModal.svelte")) then ShortcutsModal}
+    <ShortcutsModal
+      visible={true}
+      onclose={() => { showShortcuts = false; }}
     />
   {/await}
 {/if}

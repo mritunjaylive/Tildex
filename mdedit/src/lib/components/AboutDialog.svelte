@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { fade, fly } from "svelte/transition";
+  import { getVersion } from "@tauri-apps/api/app";
   import { invoke } from "@tauri-apps/api/core";
   import { open as openExternal } from "@tauri-apps/plugin-shell";
 
@@ -22,8 +24,16 @@
   }
   let { visible = false, onclose }: Props = $props();
 
-  const CURRENT_VERSION = "1.0.0";
+  let appVersion = $state("1.0.0");
   const AUTHOR_EMAIL = "mritunjay@mritunjaylive.in";
+
+  onMount(async () => {
+    try {
+      appVersion = await getVersion();
+    } catch {
+      // Fallback to default when running outside Tauri runtime (e.g. unit tests)
+    }
+  });
   let updateStatus = $state<string>("");
   let updateResult = $state<UpdateCheckResult | null>(null);
   let checking = $state(false);
@@ -50,7 +60,7 @@
     updateResult = null;
     try {
       const res = await invoke<UpdateCheckResult>("check_github_update", {
-        currentVersion: CURRENT_VERSION,
+        currentVersion: appVersion,
       });
       updateResult = res;
       updateStatus = res.message;
@@ -97,7 +107,7 @@
       </svg>
     </div>
     <h1>Tildex</h1>
-    <p class="version">Version {CURRENT_VERSION} · Local-First Markdown Studio</p>
+    <p class="version">Version {appVersion} · Local-First Markdown Studio</p>
     <p class="tagline">
       A fast, offline Markdown &amp; plain-text editor, live preview studio, knowledge graph, and publisher built for privacy and speed.
     </p>

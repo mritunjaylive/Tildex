@@ -1,0 +1,29 @@
+PackageIdentifier: MritunjayPandey.Tildex
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: Mritunjay Pandey
+PublisherUrl: https://github.com/mritunjaylive
+PackageName: Tildex
+PackageUrl: https://github.com/mritunjaylive/Tildex
+License: MIT
+LicenseUrl: https://github.com/mritunjaylive/Tildex/blob/main/LICENSE
+ShortDescription: Local-First Markdown & Plain-Text Studio
+Description: Tildex is a fast, offline Markdown and plain-text editor, live preview studio, knowledge graph, and built-in MCP workspace server powered by Tauri 2, Rust, CodeMirror 6, and Svelte 5.
+Moniker: tildex
+Tags:
+  - markdown
+  - editor
+  - notes
+  - knowledge-graph
+  - mcp
+Installers:
+  - Architecture: x64
+    InstallerType: nullsoft
+    Scope: user
+    InstallerUrl: https://github.com/mritunjaylive/Tildex/releases/download/v1.0.0/Tildex_1.0.0_x64-setup.exe
+    InstallerSha256: REPLACE_WITH_SHA256_FROM_SHA256SUMS
+    InstallerSwitches:
+      Silent: /S
+      SilentWithProgress: /S
+ManifestType: singleton
+ManifestVersion: 1.6.0

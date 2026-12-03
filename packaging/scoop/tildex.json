@@ -1,0 +1,38 @@
+{
+  "version": "1.0.0",
+  "description": "Local-First Markdown & Plain-Text Studio with Live Preview, Knowledge Graph, Git, and MCP Server",
+  "homepage": "https://github.com/mritunjaylive/Tildex",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/mritunjaylive/Tildex/releases/download/v1.0.0/Tildex_1.0.0_x64-setup.exe",
+      "hash": "REPLACE_WITH_SHA256_FROM_SHA256SUMS"
+    }
+  },
+  "installer": {
+    "args": ["/S", "/D=$dir"]
+  },
+  "uninstaller": {
+    "file": "uninstall.exe",
+    "args": ["/S"]
+  },
+  "shortcuts": [
+    [
+      "Tildex.exe",
+      "Tildex"
+    ]
+  ],
+  "checkver": {
+    "github": "https://github.com/mritunjaylive/Tildex"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/mritunjaylive/Tildex/releases/download/v$version/Tildex_$version_x64-setup.exe",
+        "hash": {
+          "url": "$baseurl/SHA256SUMS.txt"
+        }
+      }
+    }
+  }
+}

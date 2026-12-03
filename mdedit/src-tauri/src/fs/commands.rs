@@ -70,9 +70,8 @@ fn canonicalize_allowing_new_leaf(path: &Path, allow_new_leaf: bool) -> Result<P
 impl ApprovedPaths {
     pub fn new() -> Self {
         let mut inner = ApprovedPathsInner::default();
-        if let Some(cfg) = dirs_next::config_dir() {
-            let tildex_cfg = cfg.join("tildex");
-            if let Ok(canon) = canonicalize_allowing_new_leaf(&tildex_cfg, true) {
+        if let Ok(tildex_data) = super::app_data_dir() {
+            if let Ok(canon) = canonicalize_allowing_new_leaf(&tildex_data, true) {
                 inner.approved_dirs.insert(canon);
             }
         }
@@ -83,6 +82,30 @@ impl ApprovedPaths {
         Self {
             inner: Mutex::new(inner),
         }
+    }
+
+    /// Create an isolated `ApprovedPaths` bound strictly to a single workspace folder (no global app-data/temp dirs).
+    pub fn for_workspace_only(folder: &str) -> Result<Self, String> {
+        let pb = PathBuf::from(folder.trim());
+        if pb.as_os_str().is_empty() || pb.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err("Workspace path is invalid or contains '..'.".to_string());
+        }
+        let canon = canonicalize_allowing_new_leaf(&pb, false)?;
+        if !canon.is_dir() {
+            return Err(format!("Workspace path is not a directory: {}", canon.display()));
+        }
+        let inner = ApprovedPathsInner {
+            workspace_root: Some(canon),
+            approved_dirs: HashSet::new(),
+            approved_files: HashSet::new(),
+        };
+        Ok(Self {
+            inner: Mutex::new(inner),
+        })
+    }
+
+    pub fn workspace_root(&self) -> Option<PathBuf> {
+        self.inner.lock().ok().and_then(|g| g.workspace_root.clone())
     }
 
     pub fn set_workspace(&self, folder: Option<&str>) -> Result<(), String> {
@@ -327,7 +350,7 @@ pub fn list_directory(
 // ─── Recent files ────────────────────────────────────────────────────────────
 
 fn recent_files_path() -> Option<std::path::PathBuf> {
-    dirs_next::config_dir().map(|p| p.join("tildex").join("recent.json"))
+    super::app_data_dir().ok().map(|p| p.join("recent.json"))
 }
 
 /// Return the list of recently opened file paths.
@@ -585,9 +608,7 @@ pub struct TrashItemMeta {
 }
 
 fn trash_root() -> Result<PathBuf, String> {
-    let base = dirs_next::config_dir()
-        .ok_or_else(|| "Unable to locate config directory".to_string())?;
-    Ok(base.join("tildex").join("trash"))
+    Ok(super::app_data_dir()?.join("trash"))
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {

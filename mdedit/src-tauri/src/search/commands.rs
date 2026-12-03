@@ -29,17 +29,15 @@ pub struct WorkspaceIndex {
     pub notes: Vec<NoteIndexEntry>,
 }
 
-/// Build a lightweight index of all markdown notes, tags, and `[[wiki-links]]` in a workspace folder.
-#[command]
-pub async fn build_workspace_index(folder: String) -> Result<WorkspaceIndex, String> {
-    tokio::task::spawn_blocking(move || {
-        let root = Path::new(&folder);
+/// Synchronously build a lightweight index of all markdown notes, tags, and `[[wiki-links]]` in a workspace folder.
+pub fn build_workspace_index_sync(folder: &str) -> Result<WorkspaceIndex, String> {
+    let root = Path::new(folder);
     let mut notes: Vec<NoteIndexEntry> = Vec::new();
 
     let re_wiki = regex::Regex::new(r"\[\[([^\[\]\n|]+)(?:\|[^\[\]\n]+)?\]\]").map_err(|e| e.to_string())?;
     let re_tag = regex::Regex::new(r"(?:^|[\s,(])#([a-zA-Z][a-zA-Z0-9_/-]*)").map_err(|e| e.to_string())?;
 
-    let walker = WalkBuilder::new(&folder)
+    let walker = WalkBuilder::new(folder)
         .hidden(true)
         .ignore(true)
         .git_ignore(true)
@@ -147,9 +145,14 @@ pub async fn build_workspace_index(folder: String) -> Result<WorkspaceIndex, Str
 
     notes.sort_by_key(|a| a.name.to_lowercase());
     Ok(WorkspaceIndex { notes })
-    })
-    .await
-    .map_err(|e| e.to_string())?
+}
+
+/// Build a lightweight index of all markdown notes, tags, and `[[wiki-links]]` in a workspace folder.
+#[command]
+pub async fn build_workspace_index(folder: String) -> Result<WorkspaceIndex, String> {
+    tokio::task::spawn_blocking(move || build_workspace_index_sync(&folder))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -159,11 +162,10 @@ pub struct SearchResult {
     pub line_text: String,
 }
 
-/// Search for a pattern across all markdown files in a folder.
-#[command]
-pub async fn find_in_folder(
-    folder: String,
-    query: String,
+/// Synchronously search for a pattern across all markdown/text files in a folder.
+pub fn find_in_folder_sync(
+    folder: &str,
+    query: &str,
     case_sensitive: bool,
     use_regex: bool,
 ) -> Result<Vec<SearchResult>, String> {
@@ -171,13 +173,11 @@ pub async fn find_in_folder(
         return Ok(vec![]);
     }
 
-    tokio::task::spawn_blocking(move || {
-
     // Escape the query if not using regex mode
     let pattern = if use_regex {
-        query.clone()
+        query.to_string()
     } else {
-        regex::escape(&query)
+        regex::escape(query)
     };
 
     let matcher = RegexMatcherBuilder::new()
@@ -187,7 +187,7 @@ pub async fn find_in_folder(
 
     let mut results: Vec<SearchResult> = Vec::new();
 
-    let walker = WalkBuilder::new(&folder)
+    let walker = WalkBuilder::new(folder)
         .hidden(false)
         .ignore(true)
         .git_ignore(true)
@@ -232,6 +232,21 @@ pub async fn find_in_folder(
     }
 
     Ok(results)
+}
+
+/// Search for a pattern across all markdown files in a folder.
+#[command]
+pub async fn find_in_folder(
+    folder: String,
+    query: String,
+    case_sensitive: bool,
+    use_regex: bool,
+) -> Result<Vec<SearchResult>, String> {
+    if query.is_empty() {
+        return Ok(vec![]);
+    }
+    tokio::task::spawn_blocking(move || {
+        find_in_folder_sync(&folder, &query, case_sensitive, use_regex)
     })
     .await
     .map_err(|e| e.to_string())?

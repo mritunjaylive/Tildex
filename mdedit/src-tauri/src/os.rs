@@ -725,6 +725,58 @@ pub async fn ai_chat_completion(
     .map_err(|e| format!("AI request task failed: {e}"))?
 }
 
+/// Open the OS file explorer highlighting the given file or folder.
+#[command]
+pub fn reveal_in_explorer(path: String) -> Result<(), String> {
+    let pb = std::path::PathBuf::from(path.trim());
+    if !pb.exists() {
+        return Err(format!("Path does not exist: {}", pb.display()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{}", pb.to_string_lossy()))
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-R", &pb.to_string_lossy()])
+            .spawn()
+            .map_err(|e| format!("Failed to open Finder: {e}"))?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let target = if pb.is_dir() {
+            pb
+        } else {
+            pb.parent().map(|p| p.to_path_buf()).unwrap_or(pb)
+        };
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager: {e}"))?;
+        Ok(())
+    }
+}
+
+/// Return the path to the currently running Tildex executable (for MCP client config).
+#[command]
+pub fn get_executable_path() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Failed to resolve executable path: {e}"))?;
+    let s = exe.to_string_lossy().into_owned();
+    #[cfg(target_os = "windows")]
+    if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        return Ok(stripped.to_string());
+    }
+    Ok(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

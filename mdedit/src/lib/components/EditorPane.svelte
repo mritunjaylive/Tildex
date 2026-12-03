@@ -10,6 +10,7 @@
   import type { FindOptions, ReplacePreviewItem } from "./FindReplace.svelte";
   import type { ColAlign, TableData } from "./TableEditorModal.svelte";
   import SelectionToolbar from "./SelectionToolbar.svelte";
+  import ContextMenu, { type ContextMenuItem } from "./ContextMenu.svelte";
 
   interface Props {
     content?: string;
@@ -43,6 +44,113 @@
   let view: EditorView | null = null;
   let selectionSnapshot = $state<SelectionSnapshot | null>(null);
   let editorFocused = $state(false);
+  let editorCtx = $state<{ x: number; y: number; selectedText: string } | null>(null);
+
+  function openEditorContextMenu(e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!view) return;
+    const range = view.state.selection.main;
+    const selectedText = range.from !== range.to ? view.state.sliceDoc(range.from, range.to) : "";
+    editorCtx = { x: e.clientX, y: e.clientY, selectedText };
+  }
+
+  async function pasteClipboardToEditor() {
+    if (!view) return;
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (!clip) return;
+      const range = view.state.selection.main;
+      const trimmed = clip.trim();
+      if (!range.empty && /^https?:\/\/\S+$/i.test(trimmed)) {
+        const selected = view.state.sliceDoc(range.from, range.to);
+        if (!selected.startsWith("[") || !selected.includes("](")) {
+          const insert = `[${selected}](${trimmed})`;
+          view.dispatch({
+            changes: { from: range.from, to: range.to, insert },
+            selection: { anchor: range.from, head: range.from + insert.length },
+            scrollIntoView: true,
+          });
+          view.focus();
+          return;
+        }
+      }
+      view.dispatch({
+        changes: { from: range.from, to: range.to, insert: clip },
+        selection: { anchor: range.from + clip.length },
+        scrollIntoView: true,
+      });
+      view.focus();
+    } catch {}
+  }
+
+  const editorCtxItems = $derived.by((): ContextMenuItem[] => {
+    const sel = editorCtx?.selectedText ?? "";
+    const hasSel = sel.length > 0;
+    const items: ContextMenuItem[] = [
+      {
+        id: "cut",
+        label: "Cut",
+        shortcut: "Ctrl+X",
+        icon: "cut",
+        disabled: !hasSel,
+        action: () => {
+          if (!view || !hasSel) return;
+          const range = view.state.selection.main;
+          navigator.clipboard?.writeText(sel).catch(() => {});
+          view.dispatch({ changes: { from: range.from, to: range.to, insert: "" } });
+          view.focus();
+        },
+      },
+      {
+        id: "copy",
+        label: "Copy",
+        shortcut: "Ctrl+C",
+        icon: "copy",
+        disabled: !hasSel,
+        action: () => {
+          if (!hasSel) return;
+          navigator.clipboard?.writeText(sel).catch(() => {});
+          view?.focus();
+        },
+      },
+      {
+        id: "paste",
+        label: "Paste",
+        shortcut: "Ctrl+V",
+        icon: "paste",
+        action: () => { void pasteClipboardToEditor(); },
+      },
+      {
+        id: "select-all",
+        label: "Select All",
+        shortcut: "Ctrl+A",
+        icon: "select-all",
+        action: () => {
+          if (!view) return;
+          view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+          view.focus();
+        },
+      },
+      { divider: true },
+      { id: "bold", label: "Bold", shortcut: "Ctrl+B", icon: "bold", action: () => dispatchFormat("bold") },
+      { id: "italic", label: "Italic", shortcut: "Ctrl+I", icon: "italic", action: () => dispatchFormat("italic") },
+      { id: "code", label: "Inline Code", shortcut: "Ctrl+`", icon: "code", action: () => dispatchFormat("code") },
+      { id: "link", label: "Insert Link", shortcut: "Ctrl+K", icon: "link", action: () => dispatchFormat("link") },
+    ];
+    if (hasSel && onAiRewrite) {
+      items.push(
+        { divider: true },
+        {
+          id: "ai-rewrite",
+          label: "AI Rewrite Selection…",
+          icon: "ai",
+          action: () => onAiRewrite?.(sel),
+        }
+      );
+    }
+    return items;
+  });
   let minimapLines = $state<{ lineIndex: number; heading: boolean; width: number }[]>([]);
   let minimapTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -481,6 +589,7 @@
     aria-label="Markdown editor"
     role="textbox"
     aria-multiline="true"
+    oncontextmenu={openEditorContextMenu}
   ></div>
 
   {#if settings.showMinimap}
@@ -509,6 +618,14 @@
     }}
   />
 {/if}
+
+<ContextMenu
+  visible={editorCtx !== null}
+  x={editorCtx?.x ?? 0}
+  y={editorCtx?.y ?? 0}
+  items={editorCtxItems}
+  onclose={() => { editorCtx = null; }}
+/>
 
 <style>
   .editor-wrapper {

@@ -37,9 +37,7 @@ fn fnv1a_hex(input: &str) -> String {
 }
 
 fn snapshot_dir(file_path: &str) -> Result<PathBuf, String> {
-    let base = dirs_next::config_dir()
-        .ok_or_else(|| "Unable to locate config directory".to_string())?;
-    Ok(base.join("tildex").join("history").join(fnv1a_hex(file_path)))
+    Ok(super::app_data_dir()?.join("history").join(fnv1a_hex(file_path)))
 }
 
 fn read_meta_list(dir: &Path) -> Vec<SnapshotMeta> {

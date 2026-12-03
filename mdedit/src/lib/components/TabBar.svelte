@@ -1,11 +1,16 @@
 <script lang="ts">
   import type { Tab } from "../stores/tabs";
+  import ContextMenu, { type ContextMenuItem } from "./ContextMenu.svelte";
 
   interface Props {
     tabs?: Tab[];
     activeTabId?: string;
     onselectTab?: (detail: { id: string }) => void;
     oncloseTab?: (detail: { id: string }) => void;
+    oncloseOtherTabs?: (detail: { id: string }) => void;
+    oncloseSavedTabs?: () => void;
+    oncopyPath?: (detail: { path: string }) => void;
+    onrevealInExplorer?: (detail: { path: string }) => void;
     onnewTab?: () => void;
     onreorderTab?: (detail: { fromIndex: number; toIndex: number }) => void;
   }
@@ -15,9 +20,29 @@
     activeTabId = "",
     onselectTab,
     oncloseTab,
+    oncloseOtherTabs,
+    oncloseSavedTabs,
+    oncopyPath,
+    onrevealInExplorer,
     onnewTab,
     onreorderTab,
   }: Props = $props();
+
+  let tabCtx = $state<{ x: number; y: number; tab: Tab } | null>(null);
+
+  const tabCtxItems = $derived.by((): ContextMenuItem[] => {
+    const t = tabCtx?.tab;
+    if (!t) return [];
+    const hasPath = Boolean(t.filePath);
+    return [
+      { id: "close", label: "Close", shortcut: "Ctrl+W", icon: "close", action: () => oncloseTab?.({ id: t.id }) },
+      { id: "close-others", label: "Close Others", icon: "close-others", disabled: tabs.length <= 1, action: () => oncloseOtherTabs?.({ id: t.id }) },
+      { id: "close-saved", label: "Close Saved", icon: "close-saved", disabled: !tabs.some((x) => !x.isDirty), action: () => oncloseSavedTabs?.() },
+      { divider: true },
+      { id: "copy-path", label: "Copy File Path", icon: "path", disabled: !hasPath, action: () => t.filePath && oncopyPath?.({ path: t.filePath }) },
+      { id: "reveal", label: "Reveal in Explorer", icon: "folder", disabled: !hasPath, action: () => t.filePath && onrevealInExplorer?.({ path: t.filePath }) },
+    ];
+  });
 
   let draggedIdx: number | null = $state(null);
   let dragOverIdx: number | null = $state(null);
@@ -71,6 +96,11 @@
       ondrop={(e) => handleDrop(e, idx)}
       ondragend={handleDragEnd}
       onclick={() => onselectTab?.({ id: tab.id })}
+      oncontextmenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        tabCtx = { x: e.clientX, y: e.clientY, tab };
+      }}
       onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") onselectTab?.({ id: tab.id }); }}
     >
       <span class="tab-title">{tab.title}</span>
@@ -95,6 +125,14 @@
     onclick={() => onnewTab?.()}
   >+</button>
 </div>
+
+<ContextMenu
+  visible={tabCtx !== null}
+  x={tabCtx?.x ?? 0}
+  y={tabCtx?.y ?? 0}
+  items={tabCtxItems}
+  onclose={() => { tabCtx = null; }}
+/>
 
 <style>
   .tab-bar {

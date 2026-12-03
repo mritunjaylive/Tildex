@@ -181,7 +181,20 @@
           title={tab.title}
           onclick={() => onselectTab?.(tab.id)}
         >
-          {tab.label}
+          <span class="ri-tab-ico" aria-hidden="true">
+            {#if tab.id === "outline"}
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="11" y1="12" x2="21" y2="12"/><line x1="11" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="7" cy="12" r="1"/><circle cx="7" cy="18" r="1"/></svg>
+            {:else if tab.id === "links"}
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
+            {:else if tab.id === "git"}
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 009 9"/></svg>
+            {:else if tab.id === "history"}
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+            {:else if tab.id === "stats"}
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+            {/if}
+          </span>
+          <span>{tab.label}</span>
         </button>
       {/each}
     </div>
@@ -350,7 +363,7 @@
   }
 
   .ri-tab {
-    padding: 4px 7px;
+    padding: 4px 6px;
     border: 1px solid transparent;
     border-radius: 5px;
     background: transparent;
@@ -358,7 +371,18 @@
     font-size: 11px;
     font-weight: 600;
     cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
     transition: opacity 0.12s, background 0.12s, color 0.12s;
+  }
+
+  .ri-tab-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.85;
   }
 
   .ri-tab:hover {

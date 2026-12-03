@@ -1,6 +1,7 @@
 <script lang="ts">
   import { workspace, type DirEntry } from "../stores/workspace";
   import { settings } from "../stores/settings";
+  import ContextMenu, { type ContextMenuItem } from "./ContextMenu.svelte";
 
   interface Props {
     folderPath?: string | null;
@@ -170,6 +171,57 @@
     const idx = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
     return idx >= 0 ? p.slice(0, idx) : folderPath ?? ".";
   }
+
+  let pinnedCollapsed = $state(false);
+  const visiblePinnedFiles = $derived.by(() => {
+    const all = $settings.pinnedFiles;
+    if (!folderPath) return all;
+    const normWs = folderPath.replace(/[\\/]+$/, "").toLowerCase();
+    return all.filter((p) => {
+      const lp = p.toLowerCase();
+      return lp.startsWith(normWs + "\\") || lp.startsWith(normWs + "/");
+    });
+  });
+
+  const sidebarCtxItems = $derived.by((): ContextMenuItem[] => {
+    const entry = ctxMenu?.entry;
+    if (!entry) return [];
+    const targetDir = entry.is_dir ? entry.path : parentOf(entry.path);
+    const items: ContextMenuItem[] = [];
+    if (!entry.is_dir) {
+      items.push(
+        { id: "open", label: "Open / Edit", icon: "open", action: () => onopenFile?.({ path: entry.path }) },
+        {
+          id: "pin",
+          label: $settings.pinnedFiles.includes(entry.path) ? "Unpin Note" : "Pin Note",
+          icon: "pin",
+          action: () => togglePin(entry.path),
+        },
+        { divider: true }
+      );
+    }
+    items.push(
+      { id: "new-file", label: "New File…", icon: "file-plus", action: () => startCreate(targetDir, "file") },
+      { id: "new-folder", label: "New Folder…", icon: "folder-plus", action: () => startCreate(targetDir, "folder") },
+      { divider: true },
+      { id: "rename", label: "Rename", shortcut: "F2", icon: "rename", action: () => startRename(entry) },
+      {
+        id: "copy-path",
+        label: "Copy Path",
+        icon: "path",
+        action: () => { navigator.clipboard?.writeText(entry.path).catch(() => {}); },
+      },
+      { divider: true },
+      {
+        id: "trash",
+        label: "Move to Trash",
+        icon: "trash",
+        danger: true,
+        action: () => ondeleteEntry?.({ path: entry.path, name: entry.name, isDir: entry.is_dir }),
+      }
+    );
+    return items;
+  });
 
   const DEFAULT_DIR_CAP = 200;
   let dirRenderLimits = $state<Record<string, number>>({});
@@ -401,20 +453,35 @@
     </div>
   {/if}
 
-  {#if $settings.pinnedFiles.length > 0}
+  {#if visiblePinnedFiles.length > 0}
     <div class="pinned-section">
-      <div class="section-lbl">★ Pinned</div>
-      {#each $settings.pinnedFiles as p (p)}
-        <button
-          type="button"
-          class="tree-item file markdown"
-          class:active={p === activeFilePath}
-          onclick={() => onopenFile?.({ path: p })}
-          title={p}
-        >
-          <span class="tree-name">{p.split(/[\\/]/).pop()}</span>
-        </button>
-      {/each}
+      <button
+        type="button"
+        class="section-toggle"
+        onclick={() => { pinnedCollapsed = !pinnedCollapsed; }}
+        aria-expanded={!pinnedCollapsed}
+      >
+        <span>{pinnedCollapsed ? "▸" : "▾"} Pinned ({visiblePinnedFiles.length})</span>
+      </button>
+      {#if !pinnedCollapsed}
+        {#each visiblePinnedFiles as p (p)}
+          <div class="tree-row pinned-row">
+            <button
+              type="button"
+              class="tree-item file markdown"
+              class:active={p === activeFilePath}
+              onclick={() => onopenFile?.({ path: p })}
+              title={p}
+            >
+              <svg class="tree-svg" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              <span class="tree-name">{p.split(/[\\/]/).pop()}</span>
+            </button>
+            <div class="row-actions">
+              <button type="button" title="Unpin note" aria-label="Unpin {p.split(/[\\/]/).pop()}" onclick={() => togglePin(p)}>×</button>
+            </div>
+          </div>
+        {/each}
+      {/if}
     </div>
   {/if}
 
@@ -460,82 +527,44 @@
   {/if}
 </aside>
 
-{#if ctxMenu}
-  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-  <div
-    class="ctx-menu"
-    style="left: {ctxMenu.x}px; top: {ctxMenu.y}px;"
-    role="menu"
-    tabindex="-1"
-    onclick={(e) => e.stopPropagation()}
-  >
-    <button
-      role="menuitem"
-      onclick={() => ctxMenu && startCreate(ctxMenu.entry.is_dir ? ctxMenu.entry.path : parentOf(ctxMenu.entry.path), "file")}
-    >New File…</button>
-    <button
-      role="menuitem"
-      onclick={() => ctxMenu && startCreate(ctxMenu.entry.is_dir ? ctxMenu.entry.path : parentOf(ctxMenu.entry.path), "folder")}
-    >New Folder…</button>
-    <div class="ctx-sep"></div>
-    {#if !ctxMenu.entry.is_dir}
-      <button
-        role="menuitem"
-        onclick={() => {
-          if (!ctxMenu) return;
-          const p = ctxMenu.entry.path;
-          ctxMenu = null;
-          onopenFile?.({ path: p });
-        }}
-      >Open / Edit</button>
-      <button
-        role="menuitem"
-        onclick={() => {
-          if (!ctxMenu) return;
-          togglePin(ctxMenu.entry.path);
-          ctxMenu = null;
-        }}
-      >{$settings.pinnedFiles.includes(ctxMenu.entry.path) ? "Unpin" : "Pin to Top"}</button>
-    {/if}
-    <div class="ctx-colors">
-      {#each LABEL_COLORS as col (col)}
+<ContextMenu
+  visible={ctxMenu !== null}
+  x={ctxMenu?.x ?? 0}
+  y={ctxMenu?.y ?? 0}
+  items={sidebarCtxItems}
+  onclose={() => { ctxMenu = null; }}
+>
+  {#snippet footer()}
+    {#if ctxMenu}
+      <div class="ctx-colors">
+        {#each LABEL_COLORS as col (col)}
+          <button
+            type="button"
+            class="ctx-dot"
+            style="background: {col}"
+            title="Label color"
+            aria-label="Label color"
+            onclick={() => {
+              if (!ctxMenu) return;
+              setFileColor(ctxMenu.entry.path, col);
+              ctxMenu = null;
+            }}
+          ></button>
+        {/each}
         <button
           type="button"
-          class="ctx-dot"
-          style="background: {col}"
-          title="Label color"
+          class="ctx-clear"
+          title="Clear label"
           onclick={() => {
             if (!ctxMenu) return;
-            setFileColor(ctxMenu.entry.path, col);
+            setFileColor(ctxMenu.entry.path, null);
             ctxMenu = null;
           }}
-        ></button>
-      {/each}
-      <button
-        type="button"
-        class="ctx-clear"
-        title="Clear label"
-        onclick={() => {
-          if (!ctxMenu) return;
-          setFileColor(ctxMenu.entry.path, null);
-          ctxMenu = null;
-        }}
-      >×</button>
-    </div>
-    <div class="ctx-sep"></div>
-    <button role="menuitem" onclick={() => ctxMenu && startRename(ctxMenu.entry)}>Rename</button>
-    <button
-      role="menuitem"
-      class="danger"
-      onclick={() => {
-        if (!ctxMenu) return;
-        const e = ctxMenu.entry;
-        ctxMenu = null;
-        ondeleteEntry?.({ path: e.path, name: e.name, isDir: e.is_dir });
-      }}
-    >Move to Trash</button>
-  </div>
-{/if}
+        >×</button>
+      </div>
+    {/if}
+  {/snippet}
+</ContextMenu>
 
 <style>
   .sidebar {
@@ -715,13 +744,24 @@
     border-bottom: 1px solid var(--color-border-subtle);
   }
 
-  .section-lbl {
+  .section-toggle {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    border: none;
+    background: transparent;
     font-size: 10.5px;
     font-weight: 600;
     color: var(--color-muted);
     padding: 2px 6px 4px;
     text-transform: uppercase;
     letter-spacing: 0.05em;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .section-toggle:hover {
+    color: var(--color-text);
   }
 
   .empty-svg {
@@ -742,21 +782,27 @@
     display: flex;
     align-items: center;
     gap: 5px;
-    padding: 5px 10px;
+    padding: 6px 8px 4px;
+    border-top: 1px solid var(--color-border);
+    margin-top: 3px;
   }
 
   .ctx-dot {
-    width: 12px !important;
+    width: 12px;
     height: 12px;
-    border-radius: 50% !important;
-    padding: 0 !important;
+    border-radius: 50%;
+    border: none;
+    padding: 0;
+    cursor: pointer;
   }
 
   .ctx-clear {
-    width: auto !important;
-    padding: 0 4px !important;
+    background: transparent;
+    border: none;
+    padding: 0 4px;
     color: var(--color-muted);
     font-size: 12px;
+    cursor: pointer;
   }
 
   .tree-row:hover {
@@ -876,44 +922,5 @@
     border: 1px solid var(--color-border);
     color: var(--color-muted);
     flex-shrink: 0;
-  }
-
-  .ctx-menu {
-    position: fixed;
-    z-index: 500;
-    background: var(--color-surface-elevated);
-    color: var(--color-text);
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
-    padding: 4px;
-    min-width: 150px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-    display: flex;
-    flex-direction: column;
-  }
-
-  .ctx-menu button {
-    text-align: left;
-    background: transparent;
-    border: none;
-    border-radius: 5px;
-    padding: 6px 10px;
-    font-size: 12.5px;
-    color: var(--color-text);
-    cursor: pointer;
-  }
-
-  .ctx-menu button:hover {
-    background: var(--color-accent-subtle);
-  }
-
-  .ctx-menu button.danger {
-    color: var(--color-danger);
-  }
-
-  .ctx-sep {
-    height: 1px;
-    background: var(--color-border);
-    margin: 4px 2px;
   }
 </style>

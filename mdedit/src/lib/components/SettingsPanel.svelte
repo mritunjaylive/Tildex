@@ -1,5 +1,6 @@
 <script lang="ts">
   import { fade, fly } from "svelte/transition";
+  import { getVersion } from "@tauri-apps/api/app";
   import { invoke } from "@tauri-apps/api/core";
   import { settings, DEFAULT_EDITOR_FONT } from "../stores/settings";
   import type {
@@ -14,11 +15,12 @@
 
   interface Props {
     visible?: boolean;
+    workspaceFolder?: string | null;
     onclose?: () => void;
     onopenAbout?: () => void;
   }
 
-  let { visible = false, onclose, onopenAbout }: Props = $props();
+  let { visible = false, workspaceFolder = null, onclose, onopenAbout }: Props = $props();
 
   let contextMenuEnabled = $state(false);
   let contextMenuBusy = $state(false);
@@ -26,12 +28,48 @@
   let newSnippetTrigger = $state("");
   let newSnippetExpansion = $state("");
   let newDictWord = $state("");
+  let appVersion = $state("1.0.0");
+  let exePath = $state("Tildex.exe");
+  let mcpReadonly = $state(false);
+  let mcpCopied = $state(false);
+
+  const mcpConfigJson = $derived(
+    JSON.stringify(
+      {
+        mcpServers: {
+          tildex: {
+            command: exePath,
+            args: [
+              "--mcp",
+              workspaceFolder || "<WORKSPACE_PATH>",
+              ...(mcpReadonly ? ["--mcp-readonly"] : []),
+            ],
+          },
+        },
+      },
+      null,
+      2,
+    ),
+  );
+
+  function copyMcpConfig() {
+    navigator.clipboard?.writeText(mcpConfigJson).then(() => {
+      mcpCopied = true;
+      setTimeout(() => { mcpCopied = false; }, 1800);
+    }).catch(() => {});
+  }
 
   $effect(() => {
     if (visible) {
       contextMenuError = "";
       invoke<boolean>("is_context_menu_registered")
         .then((val) => { contextMenuEnabled = val; })
+        .catch(() => {});
+      getVersion()
+        .then((v) => { appVersion = v; })
+        .catch(() => {});
+      invoke<string>("get_executable_path")
+        .then((p) => { exePath = p; })
         .catch(() => {});
     }
   });
@@ -393,6 +431,33 @@
         </label>
 
         <label class="setting-row">
+          <span class="setting-label">Auto-save modified files <small>(after idle delay, files on disk only)</small></span>
+          <input
+            type="checkbox"
+            class="toggle"
+            checked={$settings.autoSave}
+            onchange={(e) => settings.update(s => ({ ...s, autoSave: (e.target as HTMLInputElement).checked }))}
+          />
+        </label>
+
+        {#if $settings.autoSave}
+          <label class="setting-row">
+            <span class="setting-label">Auto-save idle delay (ms)</span>
+            <input
+              type="number"
+              min="400"
+              max="30000"
+              step="100"
+              value={$settings.autoSaveDelayMs}
+              onchange={(e) => {
+                const v = Math.max(400, Math.min(30000, parseInt((e.target as HTMLInputElement).value, 10) || 1500));
+                settings.update(s => ({ ...s, autoSaveDelayMs: v }));
+              }}
+            />
+          </label>
+        {/if}
+
+        <label class="setting-row">
           <span class="setting-label">Focus mode <small>(dim inactive text)</small></span>
           <input
             type="checkbox"
@@ -554,10 +619,36 @@
         {/if}
       </section>
 
+      <!-- Built-in MCP Server -->
+      <section>
+        <h3>MCP Server (AI Clients)</h3>
+        <p class="mcp-desc">
+          Expose the open workspace over stdio JSON-RPC 2.0 for Claude Desktop, Cursor, Windsurf, or VS Code.
+        </p>
+        <label class="setting-row">
+          <span class="setting-label">
+            Read-Only Mode
+            <small>(adds --mcp-readonly to refuse file writes)</small>
+          </span>
+          <input
+            type="checkbox"
+            class="toggle"
+            checked={mcpReadonly}
+            onchange={(e) => { mcpReadonly = (e.target as HTMLInputElement).checked; }}
+          />
+        </label>
+        <pre class="mcp-code">{mcpConfigJson}</pre>
+        <div class="mcp-actions">
+          <button type="button" class="reset-btn" onclick={copyMcpConfig}>
+            {mcpCopied ? "Copied MCP Config!" : "Copy MCP Config"}
+          </button>
+        </div>
+      </section>
+
       <section class="about-settings-card">
         <h3>About Tildex</h3>
         <div class="about-mini">
-          <div><strong>Tildex v1.0.0</strong> — Local-First Markdown Studio</div>
+          <div><strong>Tildex v{appVersion}</strong> — Local-First Markdown Studio</div>
           <div class="about-credit">Made with ❤️ by <strong>Mritunjay Pandey</strong></div>
           <div class="about-contact">Contact: <a href="mailto:mritunjay@mritunjaylive.in">mritunjay@mritunjaylive.in</a></div>
         </div>
@@ -890,5 +981,31 @@
 
   .about-contact a:hover {
     text-decoration: underline;
+  }
+
+  .mcp-desc {
+    margin: 0 0 8px 0;
+    font-size: 12px;
+    color: var(--color-text-muted);
+    line-height: 1.45;
+  }
+
+  .mcp-code {
+    margin: 8px 0;
+    padding: 10px 12px;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--color-text);
+    overflow-x: auto;
+    user-select: all;
+  }
+
+  .mcp-actions {
+    display: flex;
+    justify-content: flex-end;
   }
 </style>
