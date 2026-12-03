@@ -20,6 +20,9 @@ import { emacsExtension } from "./emacs";
 import { livePreviewExtension } from "./livePreview";
 import { grammarHintExtension } from "./grammarLint";
 import { joinLinesCmd } from "./lineOps";
+import { detectActiveFormats, type ActiveFormats } from "./format";
+
+export type { ActiveFormats };
 
 export interface SelectionSnapshot {
   line: number;
@@ -29,6 +32,7 @@ export interface SelectionSnapshot {
   lineCount: number;
   selectedText: string;
   coords: { left: number; top: number } | null;
+  formats: ActiveFormats;
 }
 
 export interface EditorOptions {
@@ -404,6 +408,7 @@ export function createEditor(
         lineCount: update.state.doc.lines,
         selectedText,
         coords: c ? { left: c.left, top: c.top } : null,
+        formats: detectActiveFormats(update.state),
       });
     }
   });

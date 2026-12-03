@@ -49,6 +49,19 @@
     margin: 0 !important;
   }
 
+  .print-page-spacer-top,
+  .print-page-spacer-bottom {
+    display: none !important;
+  }
+
+  .print-page-body,
+  .print-body-row,
+  .print-body-cell {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
   .preview-content {
     padding: 0 !important;
     max-width: none !important;

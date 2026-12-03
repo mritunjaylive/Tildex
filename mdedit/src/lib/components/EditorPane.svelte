@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { createEditor, reconfigureEditor, type SelectionSnapshot } from "../editor/setup";
+  import { dispatchMarkdownFormat, type ActiveFormats } from "../editor/format";
   import { moveLineUpCmd, moveLineDownCmd, duplicateLineCmd, deleteLineCmd, joinLinesCmd, sortSelectedLinesAsc } from "../editor/lineOps";
   import { EditorView } from "@codemirror/view";
   import { EditorSelection } from "@codemirror/state";
@@ -20,6 +21,7 @@
     showSelectionToolbar?: boolean;
     onChange: (text: string) => void;
     onCursorChange: (line: number, col: number, selLen: number, lineCount: number, selWords?: number) => void;
+    onFormatsChange?: (formats: ActiveFormats | null) => void;
     onScroll?: (view: EditorView) => void;
     onscrollProgress?: (pct: number) => void;
     onImagePaste?: (ext: string, bytes: number[]) => void;
@@ -34,6 +36,7 @@
     showSelectionToolbar = true,
     onChange,
     onCursorChange,
+    onFormatsChange,
     onScroll,
     onscrollProgress,
     onImagePaste,
@@ -191,6 +194,7 @@
       },
       onSelectionChange: (l, c, selLen, lineCount, snap) => {
         selectionSnapshot = snap ?? null;
+        onFormatsChange?.(snap?.formats ?? null);
         onCursorChange(l, c, selLen, lineCount, snap?.selWords ?? 0);
       },
       onImagePaste,
@@ -540,45 +544,12 @@
     view.focus();
   }
 
-  /** Dispatch a toolbar formatting command */
+  /** Dispatch a toolbar formatting command (true toggles for inline markers & line prefixes) */
   export function dispatchFormat(type: string) {
     if (!view) return;
-    const { state, dispatch } = view;
-    const range = state.selection.main;
-    let insert = "";
-
-    switch (type) {
-      case "bold":           { const s = state.sliceDoc(range.from, range.to) || "bold text"; insert = `**${s}**`; break; }
-      case "italic":         { const s = state.sliceDoc(range.from, range.to) || "italic text"; insert = `_${s}_`; break; }
-      case "strikethrough":  { const s = state.sliceDoc(range.from, range.to) || "text"; insert = `~~${s}~~`; break; }
-      case "highlight":      { const s = state.sliceDoc(range.from, range.to) || "highlight"; insert = `==${s}==`; break; }
-      case "sup":            { const s = state.sliceDoc(range.from, range.to) || "2"; insert = `^${s}^`; break; }
-      case "sub":            { const s = state.sliceDoc(range.from, range.to) || "2"; insert = `~${s}~`; break; }
-      case "link":           { const s = state.sliceDoc(range.from, range.to) || "link text"; insert = `[${s}](url)`; break; }
-      case "image":          { const s = state.sliceDoc(range.from, range.to) || "alt text"; insert = `![${s}](path/to/image.png)`; break; }
-      case "code":           { const s = state.sliceDoc(range.from, range.to) || "code"; insert = `\`${s}\``; break; }
-      case "codeblock":      { const s = state.sliceDoc(range.from, range.to) || ""; insert = `\`\`\`\n${s}\n\`\`\``; break; }
-      case "table":          { insert = `\n| Column 1 | Column 2 |\n| --- | --- |\n| Cell 1 | Cell 2 |\n`; break; }
-      case "hr":             { insert = `\n---\n`; break; }
-      case "quote":          { const s = state.sliceDoc(range.from, range.to) || "quote"; insert = `> ${s}`; break; }
-      case "callout":        { const s = state.sliceDoc(range.from, range.to) || "Note body."; insert = `\n> [!NOTE]\n> ${s}\n`; break; }
-      case "math":           { const s = state.sliceDoc(range.from, range.to) || "E = mc^2"; insert = `\n$$\n${s}\n$$\n`; break; }
-      case "mermaid":        { insert = `\n\`\`\`mermaid\nflowchart LR\n  A[Start] --> B[End]\n\`\`\`\n`; break; }
-      case "toc":            { insert = `\n[[TOC]]\n`; break; }
-      case "h1":             { const s = state.sliceDoc(range.from, range.to) || "Heading 1"; insert = `# ${s}`; break; }
-      case "h2":             { const s = state.sliceDoc(range.from, range.to) || "Heading 2"; insert = `## ${s}`; break; }
-      case "h3":             { const s = state.sliceDoc(range.from, range.to) || "Heading 3"; insert = `### ${s}`; break; }
-      case "ul":             { const s = state.sliceDoc(range.from, range.to) || "item"; insert = `- ${s}`; break; }
-      case "ol":             { const s = state.sliceDoc(range.from, range.to) || "item"; insert = `1. ${s}`; break; }
-      case "task":           { const s = state.sliceDoc(range.from, range.to) || "task"; insert = `- [ ] ${s}`; break; }
-      default: return;
+    if (dispatchMarkdownFormat(view, type)) {
+      view.focus();
     }
-
-    dispatch(state.update({
-      changes: { from: range.from, to: range.to, insert },
-      scrollIntoView: true,
-    }));
-    view.focus();
   }
 </script>
 
@@ -612,6 +583,7 @@
   <SelectionToolbar
     visible={editorFocused && !!selectionSnapshot && selectionSnapshot.selLen > 0}
     coords={selectionSnapshot?.coords ?? null}
+    activeFormats={selectionSnapshot?.formats ?? null}
     onformat={(t) => dispatchFormat(t)}
     onai={() => {
       if (selectionSnapshot?.selectedText) onAiRewrite?.(selectionSnapshot.selectedText);

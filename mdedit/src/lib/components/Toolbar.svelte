@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import type { ViewMode } from "../stores/settings";
+  import type { ActiveFormats } from "../editor/format";
 
   type OverflowMenu = "file" | "heading" | "insert" | "export" | "tools" | "help" | null;
 
@@ -19,6 +20,7 @@
     hasSplitPane?: boolean;
     autoSave?: boolean;
     recentFiles?: string[];
+    activeFormats?: ActiveFormats | null;
     onformat?: (detail: { type: string }) => void;
     onundo?: () => void;
     onredo?: () => void;
@@ -83,6 +85,7 @@
     hasSplitPane = false,
     autoSave = false,
     recentFiles = [],
+    activeFormats = null,
     onformat,
     onundo,
     onredo,
@@ -390,32 +393,32 @@
     <!-- High-Frequency Formatting Buttons -->
     <div class="bar-group">
       <div class="menu-wrap">
-        <button type="button" class="tb-menu-btn" class:active={openMenu === "heading"} onclick={(e) => toggleMenu("heading", e)} title="Headings" aria-expanded={openMenu === "heading"}>
-          <strong>H</strong> <span class="caret">▾</span>
+        <button type="button" class="tb-menu-btn" class:active={openMenu === "heading" || (activeFormats?.heading ?? 0) > 0} onclick={(e) => toggleMenu("heading", e)} title="Headings" aria-expanded={openMenu === "heading"}>
+          <strong>{activeFormats?.heading ? `H${activeFormats.heading}` : "H"}</strong> <span class="caret">▾</span>
         </button>
         {#if openMenu === "heading"}
           <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
           <div class="dropdown" tabindex="-1" onclick={(e) => e.stopPropagation()} role="menu">
-            {@render menuItem("Heading 1", "heading", "# ", () => fmt("h1"))}
-            {@render menuItem("Heading 2", "heading", "## ", () => fmt("h2"))}
-            {@render menuItem("Heading 3", "heading", "### ", () => fmt("h3"))}
+            {@render menuItem("Heading 1", activeFormats?.heading === 1 ? "check" : "heading", "# ", () => fmt("h1"))}
+            {@render menuItem("Heading 2", activeFormats?.heading === 2 ? "check" : "heading", "## ", () => fmt("h2"))}
+            {@render menuItem("Heading 3", activeFormats?.heading === 3 ? "check" : "heading", "### ", () => fmt("h3"))}
           </div>
         {/if}
       </div>
 
-      <button type="button" class="tb-btn" onclick={() => fmt("bold")} title="Bold (Ctrl+B)" aria-label="Bold">
+      <button type="button" class="tb-btn" class:active={!!activeFormats?.bold} aria-pressed={!!activeFormats?.bold} onclick={() => fmt("bold")} title="Bold (Ctrl+B)" aria-label="Bold">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h8a4 4 0 014 4 4 4 0 01-4 4H6z"/><path d="M6 12h9a4 4 0 014 4 4 4 0 01-4 4H6z"/></svg>
       </button>
-      <button type="button" class="tb-btn" onclick={() => fmt("italic")} title="Italic (Ctrl+I)" aria-label="Italic">
+      <button type="button" class="tb-btn" class:active={!!activeFormats?.italic} aria-pressed={!!activeFormats?.italic} onclick={() => fmt("italic")} title="Italic (Ctrl+I)" aria-label="Italic">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="4" x2="10" y2="4"/><line x1="14" y1="20" x2="5" y2="20"/><line x1="15" y1="4" x2="9" y2="20"/></svg>
       </button>
-      <button type="button" class="tb-btn" onclick={() => fmt("strikethrough")} title="Strikethrough" aria-label="Strikethrough">
+      <button type="button" class="tb-btn" class:active={!!activeFormats?.strikethrough} aria-pressed={!!activeFormats?.strikethrough} onclick={() => fmt("strikethrough")} title="Strikethrough" aria-label="Strikethrough">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4H9a3 3 0 00-2.83 4"/><path d="M14 12a4 4 0 010 8H6"/><line x1="4" y1="12" x2="20" y2="12"/></svg>
       </button>
-      <button type="button" class="tb-btn" onclick={() => fmt("highlight")} title="Highlight (==text==)" aria-label="Highlight">
+      <button type="button" class="tb-btn" class:active={!!activeFormats?.highlight} aria-pressed={!!activeFormats?.highlight} onclick={() => fmt("highlight")} title="Highlight (==text==)" aria-label="Highlight">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l-6 6v3h3l6-6"/><path d="M22 12l-4.6 4.6a2 2 0 01-2.8 0l-5.2-5.2a2 2 0 010-2.8L14 4"/></svg>
       </button>
-      <button type="button" class="tb-btn" onclick={() => fmt("code")} title="Inline Code (Ctrl+`)" aria-label="Inline code">
+      <button type="button" class="tb-btn" class:active={!!activeFormats?.code} aria-pressed={!!activeFormats?.code} onclick={() => fmt("code")} title="Inline Code (Ctrl+`)" aria-label="Inline code">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
       </button>
       <button type="button" class="tb-btn" onclick={() => fmt("link")} title="Insert Link (Ctrl+K)" aria-label="Insert link">
@@ -424,16 +427,16 @@
 
       <div class="sep-mini"></div>
 
-      <button type="button" class="tb-btn" onclick={() => fmt("ul")} title="Bullet List" aria-label="Bullet list">
+      <button type="button" class="tb-btn" class:active={activeFormats?.listType === "ul"} aria-pressed={activeFormats?.listType === "ul"} onclick={() => fmt("ul")} title="Bullet List" aria-label="Bullet list">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
       </button>
-      <button type="button" class="tb-btn" onclick={() => fmt("ol")} title="Numbered List" aria-label="Numbered list">
+      <button type="button" class="tb-btn" class:active={activeFormats?.listType === "ol"} aria-pressed={activeFormats?.listType === "ol"} onclick={() => fmt("ol")} title="Numbered List" aria-label="Numbered list">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></svg>
       </button>
-      <button type="button" class="tb-btn" onclick={() => fmt("task")} title="Task Checkbox" aria-label="Task checkbox">
+      <button type="button" class="tb-btn" class:active={activeFormats?.listType === "task"} aria-pressed={activeFormats?.listType === "task"} onclick={() => fmt("task")} title="Task Checkbox" aria-label="Task checkbox">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="14" height="14" rx="2"/><polyline points="7 12 10 15 15 9"/></svg>
       </button>
-      <button type="button" class="tb-btn" onclick={() => fmt("quote")} title="Blockquote" aria-label="Blockquote">
+      <button type="button" class="tb-btn" class:active={!!activeFormats?.quote} aria-pressed={!!activeFormats?.quote} onclick={() => fmt("quote")} title="Blockquote" aria-label="Blockquote">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/></svg>
       </button>
       <button type="button" class="tb-btn" onclick={() => fmt("codeblock")} title="Code Block" aria-label="Code block">

@@ -256,116 +256,653 @@ pub fn export_latex(source: String, output_path: String, title: String) -> Resul
     Ok(())
 }
 
-/// Export Markdown to a valid OOXML Microsoft Word (.docx) document.
-#[command]
-pub async fn export_docx(source: String, output_path: String, title: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        let body_src = super::commands::strip_front_matter(&source);
+#[derive(Clone, Copy)]
+enum CalloutKind {
+    PlainQuote,
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
+impl CalloutKind {
+    fn from_marker(raw: &str) -> Option<(Self, &'static str, usize)> {
+        let trimmed = raw.trim_start();
+        let candidates = [
+            ("[!NOTE]", CalloutKind::Note, "Note"),
+            ("[!TIP]", CalloutKind::Tip, "Tip"),
+            ("[!IMPORTANT]", CalloutKind::Important, "Important"),
+            ("[!WARNING]", CalloutKind::Warning, "Warning"),
+            ("[!CAUTION]", CalloutKind::Caution, "Caution"),
+        ];
+        for (marker, kind, label) in candidates {
+            if trimmed.len() >= marker.len()
+                && trimmed[..marker.len()].eq_ignore_ascii_case(marker)
+            {
+                let leading_ws = raw.len() - trimmed.len();
+                return Some((kind, label, leading_ws + marker.len()));
+            }
+        }
+        None
+    }
+
+    fn style_props(self) -> (&'static str, &'static str) {
+        match self {
+            CalloutKind::PlainQuote | CalloutKind::Note => ("3B82F6", "F0F6FC"),
+            CalloutKind::Tip => ("1A7F37", "DAFBE1"),
+            CalloutKind::Important => ("8250DF", "FBEFFF"),
+            CalloutKind::Warning => ("9A6700", "FFF8C5"),
+            CalloutKind::Caution => ("CF222E", "FFEBE9"),
+        }
+    }
+}
+
+const BQ_PPR_PLACEHOLDER: &str = "__TILDEX_BQ_PPR__";
+
+/// Build valid OOXML `.docx` bytes from Markdown source.
+pub fn build_docx_bytes(source: &str, title: &str) -> Result<Vec<u8>, String> {
+    let body_src = super::commands::strip_front_matter(source);
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS);
 
     let mut body_xml = String::new();
+    let mut bq_xml = String::new();
     let mut in_para = false;
     let mut bold = false;
     let mut italic = false;
+    let mut strike = false;
+    let mut link_mode = false;
     let mut code_mode = false;
     let mut heading_level: Option<usize> = None;
 
+    // List nesting: Vec<(is_ordered, next_number)>
+    let mut list_stack: Vec<(bool, u64)> = Vec::new();
+    let mut pending_item_prefix: Option<(usize, String, bool)> = None; // (depth, default_marker, is_unordered)
+
+    // Table state
+    let mut in_table_head = false;
+    let mut in_table_cell = false;
+
+    // Blockquote / Callout state
+    let mut blockquote_depth: usize = 0;
+    let mut bq_kind = CalloutKind::PlainQuote;
+    let mut bq_expect_marker = false;
+    let mut bq_skip_next_softbreak = false;
+    let mut bq_lead_buf = String::new();
+
+    let is_potential_callout_prefix = |raw: &str| -> bool {
+        let up = raw.trim_start().to_ascii_uppercase();
+        if up.is_empty() {
+            return true;
+        }
+        ["[!NOTE]", "[!TIP]", "[!IMPORTANT]", "[!WARNING]", "[!CAUTION]"]
+            .iter()
+            .any(|m| m.starts_with(&up))
+    };
+
+    let emit_styled_text_run = |xml: &mut String,
+                                text: &str,
+                                b: bool,
+                                i: bool,
+                                s: bool,
+                                lnk: bool,
+                                h_lvl: Option<usize>,
+                                tbl_hd: bool| {
+        if text.is_empty() {
+            return;
+        }
+        let sz = h_lvl
+            .map(|l| match l {
+                1 => "<w:sz w:val=\"40\"/><w:szCs w:val=\"40\"/>",
+                2 => "<w:sz w:val=\"30\"/><w:szCs w:val=\"30\"/>",
+                3 => "<w:sz w:val=\"25\"/><w:szCs w:val=\"25\"/>",
+                _ => "<w:sz w:val=\"23\"/><w:szCs w:val=\"23\"/>",
+            })
+            .unwrap_or("");
+        let b_tag = if b || h_lvl.is_some() || tbl_hd { "<w:b/>" } else { "" };
+        let i_tag = if i { "<w:i/>" } else { "" };
+        let s_tag = if s { "<w:strike/>" } else { "" };
+        let link_tags = if lnk {
+            r#"<w:color w:val="0969DA"/><w:u w:val="single"/>"#
+        } else {
+            ""
+        };
+        xml.push_str(&format!(
+            r#"<w:r><w:rPr>{b_tag}{i_tag}{s_tag}{sz}{link_tags}</w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
+            xml_escape(text)
+        ));
+    };
+
     let close_para = |xml: &mut String, flag: &mut bool| {
         if *flag {
+            if xml.ends_with("<w:r><w:br/></w:r>") {
+                let new_len = xml.len() - "<w:r><w:br/></w:r>".len();
+                xml.truncate(new_len);
+            }
             xml.push_str("</w:p>");
             *flag = false;
         }
     };
 
+    let open_para_with_context = |xml: &mut String,
+                                  flag: &mut bool,
+                                  list_stack: &[(bool, u64)],
+                                  blockquote_depth: usize,
+                                  in_table_cell: bool| {
+        if *flag {
+            return;
+        }
+        *flag = true;
+        if in_table_cell {
+            xml.push_str(r#"<w:p><w:pPr><w:spacing w:before="0" w:after="40"/></w:pPr>"#);
+            return;
+        }
+        let mut ppr = String::new();
+        if blockquote_depth > 0 {
+            ppr.push_str(BQ_PPR_PLACEHOLDER);
+        }
+        if !list_stack.is_empty() {
+            let indent = list_stack.len() * 360;
+            ppr.push_str(&format!(r#"<w:ind w:left="{indent}"/>"#));
+        }
+        if ppr.is_empty() {
+            xml.push_str("<w:p>");
+        } else {
+            xml.push_str(&format!("<w:p><w:pPr>{ppr}</w:pPr>"));
+        }
+    };
+
+    let flush_item_prefix = |xml: &mut String,
+                             flag: &mut bool,
+                             pending: &mut Option<(usize, String, bool)>,
+                             blockquote_depth: usize,
+                             in_table_head: bool,
+                             override_marker: Option<&str>| {
+        if let Some((depth, default_marker, _)) = pending.take() {
+            *flag = true;
+            let left = depth * 360;
+            let bq_ppr = if blockquote_depth > 0 {
+                BQ_PPR_PLACEHOLDER
+            } else {
+                ""
+            };
+            xml.push_str(&format!(
+                r#"<w:p><w:pPr>{bq_ppr}<w:ind w:left="{left}" w:hanging="240"/><w:spacing w:before="0" w:after="60"/></w:pPr>"#
+            ));
+            let marker = override_marker.unwrap_or(&default_marker);
+            let b_tag = if in_table_head { "<w:b/>" } else { "" };
+            xml.push_str(&format!(
+                r#"<w:r><w:rPr>{b_tag}</w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
+                xml_escape(marker)
+            ));
+        }
+    };
+
     for ev in Parser::new_ext(body_src, opts) {
+        let out = if blockquote_depth > 0 {
+            &mut bq_xml
+        } else {
+            &mut body_xml
+        };
         match ev {
             Event::Start(Tag::Heading { level, .. }) => {
-                close_para(&mut body_xml, &mut in_para);
-                let lvl = (level as usize).min(6);
+                close_para(out, &mut in_para);
+                pending_item_prefix = None;
+                let lvl = (level as usize).clamp(1, 6);
                 heading_level = Some(lvl);
                 in_para = true;
-                body_xml.push_str(&format!(r#"<w:p><w:pPr><w:pStyle w:val="Heading{lvl}"/></w:pPr>"#));
+                let bq_ppr = if blockquote_depth > 0 {
+                    BQ_PPR_PLACEHOLDER
+                } else {
+                    ""
+                };
+                out.push_str(&format!(
+                    r#"<w:p><w:pPr><w:pStyle w:val="Heading{lvl}"/>{bq_ppr}</w:pPr>"#
+                ));
             }
             Event::End(TagEnd::Heading(_)) => {
                 heading_level = None;
-                close_para(&mut body_xml, &mut in_para);
+                close_para(out, &mut in_para);
             }
-            Event::Start(Tag::Paragraph) | Event::Start(Tag::Item) => {
-                if !in_para {
-                    in_para = true;
-                    body_xml.push_str("<w:p>");
-                }
-                if matches!(ev, Event::Start(Tag::Item)) {
-                    body_xml.push_str(r#"<w:r><w:t xml:space="preserve">• </w:t></w:r>"#);
+            Event::Start(Tag::BlockQuote(_)) => {
+                close_para(out, &mut in_para);
+                pending_item_prefix = None;
+                blockquote_depth += 1;
+                if blockquote_depth == 1 {
+                    bq_xml.clear();
+                    bq_kind = CalloutKind::PlainQuote;
+                    bq_expect_marker = true;
+                    bq_skip_next_softbreak = false;
+                    bq_lead_buf.clear();
                 }
             }
-            Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Item) => {
-                close_para(&mut body_xml, &mut in_para);
+            Event::End(TagEnd::BlockQuote(_)) => {
+                if !bq_lead_buf.is_empty() {
+                    open_para_with_context(out, &mut in_para, &list_stack, blockquote_depth, in_table_cell);
+                    emit_styled_text_run(out, &bq_lead_buf, bold, italic, strike, link_mode, heading_level, in_table_head);
+                    bq_lead_buf.clear();
+                }
+                close_para(out, &mut in_para);
+                pending_item_prefix = None;
+                if blockquote_depth == 1 {
+                    let (border_color, fill_color) = bq_kind.style_props();
+                    let ppr = format!(
+                        r#"<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="{border_color}"/></w:pBdr><w:shd w:val="clear" w:fill="{fill_color}"/><w:ind w:left="240" w:right="140"/><w:spacing w:before="80" w:after="100"/>"#
+                    );
+                    body_xml.push_str(&bq_xml.replace(BQ_PPR_PLACEHOLDER, &ppr));
+                    bq_xml.clear();
+                    bq_expect_marker = false;
+                    bq_skip_next_softbreak = false;
+                }
+                blockquote_depth = blockquote_depth.saturating_sub(1);
+            }
+            Event::Start(Tag::List(start_num)) => {
+                close_para(out, &mut in_para);
+                pending_item_prefix = None;
+                let entry = match start_num {
+                    Some(n) => (true, n),
+                    None => (false, 0),
+                };
+                list_stack.push(entry);
+            }
+            Event::End(TagEnd::List(_)) => {
+                close_para(out, &mut in_para);
+                pending_item_prefix = None;
+                list_stack.pop();
+            }
+            Event::Start(Tag::Item) => {
+                close_para(out, &mut in_para);
+                let depth = list_stack.len().max(1);
+                let (marker, is_unordered) = if let Some((ordered, num)) = list_stack.last_mut() {
+                    if *ordered {
+                        let m = format!("{num}. ");
+                        *num += 1;
+                        (m, false)
+                    } else {
+                        let bullet = match depth {
+                            1 => "• ",
+                            2 => "◦ ",
+                            _ => "▪ ",
+                        };
+                        (bullet.to_string(), true)
+                    }
+                } else {
+                    ("• ".to_string(), true)
+                };
+                pending_item_prefix = Some((depth, marker, is_unordered));
+            }
+            Event::End(TagEnd::Item) => {
+                pending_item_prefix = None;
+                close_para(out, &mut in_para);
+            }
+            Event::TaskListMarker(checked) => {
+                let mark = if checked { "☑ " } else { "☐ " };
+                flush_item_prefix(
+                    out,
+                    &mut in_para,
+                    &mut pending_item_prefix,
+                    blockquote_depth,
+                    in_table_head,
+                    Some(mark),
+                );
+            }
+            Event::Start(Tag::Paragraph) => {
+                if pending_item_prefix.is_some() {
+                    // Defer opening until first Text / TaskListMarker / Code so task markers replace the bullet cleanly
+                } else {
+                    open_para_with_context(
+                        out,
+                        &mut in_para,
+                        &list_stack,
+                        blockquote_depth,
+                        in_table_cell,
+                    );
+                }
+            }
+            Event::End(TagEnd::Paragraph) => {
+                if !bq_lead_buf.is_empty() {
+                    open_para_with_context(out, &mut in_para, &list_stack, blockquote_depth, in_table_cell);
+                    emit_styled_text_run(out, &bq_lead_buf, bold, italic, strike, link_mode, heading_level, in_table_head);
+                    bq_lead_buf.clear();
+                }
+                bq_expect_marker = false;
+                if pending_item_prefix.is_some() {
+                    flush_item_prefix(
+                        out,
+                        &mut in_para,
+                        &mut pending_item_prefix,
+                        blockquote_depth,
+                        in_table_head,
+                        None,
+                    );
+                }
+                close_para(out, &mut in_para);
+            }
+            Event::Start(Tag::Table(alignments)) => {
+                close_para(out, &mut in_para);
+                pending_item_prefix = None;
+                let col_count = alignments.len().max(1);
+                let col_w = 9360 / col_count;
+                let grid_cols: String = (0..col_count)
+                    .map(|_| format!(r#"<w:gridCol w:w="{col_w}"/>"#))
+                    .collect();
+                out.push_str(&format!(
+                    r#"<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="D0D7DE"/><w:left w:val="single" w:sz="4" w:space="0" w:color="D0D7DE"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="D0D7DE"/><w:right w:val="single" w:sz="4" w:space="0" w:color="D0D7DE"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="D0D7DE"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="D0D7DE"/></w:tblBorders><w:tblCellMar><w:top w:w="100" w:type="dxa"/><w:left w:w="140" w:type="dxa"/><w:bottom w:w="100" w:type="dxa"/><w:right w:w="140" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>{grid_cols}</w:tblGrid>"#
+                ));
+            }
+            Event::End(TagEnd::Table) => {
+                close_para(out, &mut in_para);
+                in_table_head = false;
+                in_table_cell = false;
+                out.push_str("</w:tbl><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"80\"/></w:pPr></w:p>");
+            }
+            Event::Start(Tag::TableHead) => {
+                in_table_head = true;
+                out.push_str("<w:tr><w:trPr><w:tblHeader/></w:trPr>");
+            }
+            Event::End(TagEnd::TableHead) => {
+                in_table_head = false;
+                out.push_str("</w:tr>");
+            }
+            Event::Start(Tag::TableRow) => {
+                out.push_str("<w:tr>");
+            }
+            Event::End(TagEnd::TableRow) => {
+                out.push_str("</w:tr>");
+            }
+            Event::Start(Tag::TableCell) => {
+                in_table_cell = true;
+                in_para = true;
+                if in_table_head {
+                    out.push_str(r#"<w:tc><w:tcPr><w:shd w:val="clear" w:fill="F3F4F6"/></w:tcPr><w:p><w:pPr><w:spacing w:before="40" w:after="40"/></w:pPr>"#);
+                } else {
+                    out.push_str(r#"<w:tc><w:tcPr/><w:p><w:pPr><w:spacing w:before="40" w:after="40"/></w:pPr>"#);
+                }
+            }
+            Event::End(TagEnd::TableCell) => {
+                close_para(out, &mut in_para);
+                in_table_cell = false;
+                out.push_str("</w:tc>");
             }
             Event::Start(Tag::Strong) => bold = true,
             Event::End(TagEnd::Strong) => bold = false,
             Event::Start(Tag::Emphasis) => italic = true,
             Event::End(TagEnd::Emphasis) => italic = false,
+            Event::Start(Tag::Strikethrough) => strike = true,
+            Event::End(TagEnd::Strikethrough) => strike = false,
+            Event::Start(Tag::Link { .. }) => {
+                if bq_expect_marker {
+                    bq_expect_marker = false;
+                    if !bq_lead_buf.is_empty() {
+                        open_para_with_context(out, &mut in_para, &list_stack, blockquote_depth, in_table_cell);
+                        emit_styled_text_run(out, &bq_lead_buf, bold, italic, strike, link_mode, heading_level, in_table_head);
+                        bq_lead_buf.clear();
+                    }
+                }
+                link_mode = true;
+            }
+            Event::End(TagEnd::Link) => link_mode = false,
             Event::Start(Tag::CodeBlock(_)) => {
-                close_para(&mut body_xml, &mut in_para);
+                close_para(out, &mut in_para);
+                pending_item_prefix = None;
                 code_mode = true;
                 in_para = true;
-                body_xml.push_str(r#"<w:p><w:pPr><w:shd w:val="clear" w:fill="F3F4F6"/></w:pPr>"#);
+                let indent = if !list_stack.is_empty() {
+                    list_stack.len() * 360 + 120
+                } else {
+                    140
+                };
+                out.push_str(&format!(
+                    r#"<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="4" w:space="6" w:color="D0D7DE"/><w:left w:val="single" w:sz="4" w:space="8" w:color="D0D7DE"/><w:bottom w:val="single" w:sz="4" w:space="6" w:color="D0D7DE"/><w:right w:val="single" w:sz="4" w:space="8" w:color="D0D7DE"/></w:pBdr><w:shd w:val="clear" w:fill="F6F8FA"/><w:ind w:left="{indent}" w:right="140"/><w:spacing w:before="120" w:after="140" w:line="240" w:lineRule="auto"/></w:pPr>"#
+                ));
             }
             Event::End(TagEnd::CodeBlock) => {
                 code_mode = false;
-                close_para(&mut body_xml, &mut in_para);
+                close_para(out, &mut in_para);
+            }
+            Event::Rule => {
+                close_para(out, &mut in_para);
+                pending_item_prefix = None;
+                out.push_str(r#"<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="D0D7DE"/></w:pBdr><w:spacing w:before="120" w:after="120"/></w:pPr></w:p>"#);
             }
             Event::Code(c) => {
-                if !in_para {
-                    in_para = true;
-                    body_xml.push_str("<w:p>");
+                bq_skip_next_softbreak = false;
+                flush_item_prefix(
+                    out,
+                    &mut in_para,
+                    &mut pending_item_prefix,
+                    blockquote_depth,
+                    in_table_head,
+                    None,
+                );
+                open_para_with_context(
+                    out,
+                    &mut in_para,
+                    &list_stack,
+                    blockquote_depth,
+                    in_table_cell,
+                );
+                if bq_expect_marker {
+                    bq_expect_marker = false;
+                    if !bq_lead_buf.is_empty() {
+                        emit_styled_text_run(out, &bq_lead_buf, bold, italic, strike, link_mode, heading_level, in_table_head);
+                        bq_lead_buf.clear();
+                    }
                 }
-                body_xml.push_str(&format!(
-                    r#"<w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
+                let b_tag = if bold || heading_level.is_some() || in_table_head { "<w:b/>" } else { "" };
+                let i_tag = if italic { "<w:i/>" } else { "" };
+                let s_tag = if strike { "<w:strike/>" } else { "" };
+                out.push_str(&format!(
+                    r#"<w:r><w:rPr>{b_tag}{i_tag}{s_tag}<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:sz w:val="19"/><w:szCs w:val="19"/><w:shd w:val="clear" w:fill="F1F3F5"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
                     xml_escape(&c)
                 ));
             }
             Event::Text(t) => {
-                if !in_para {
-                    in_para = true;
-                    body_xml.push_str("<w:p>");
+                flush_item_prefix(
+                    out,
+                    &mut in_para,
+                    &mut pending_item_prefix,
+                    blockquote_depth,
+                    in_table_head,
+                    None,
+                );
+                open_para_with_context(
+                    out,
+                    &mut in_para,
+                    &list_stack,
+                    blockquote_depth,
+                    in_table_cell,
+                );
+
+                let mut owned_tail: Option<String> = None;
+                if bq_expect_marker {
+                    bq_lead_buf.push_str(&t);
+                    if let Some((kind, label, consumed)) = CalloutKind::from_marker(&bq_lead_buf) {
+                        bq_expect_marker = false;
+                        bq_kind = kind;
+                        let (accent_color, _) = kind.style_props();
+                        out.push_str(&format!(
+                            r#"<w:r><w:rPr><w:b/><w:color w:val="{accent_color}"/></w:rPr><w:t xml:space="preserve">{label}</w:t></w:r>"#
+                        ));
+                        let rest = bq_lead_buf[consumed..].to_string();
+                        bq_lead_buf.clear();
+                        if rest.trim().is_empty() {
+                            out.push_str("<w:r><w:br/></w:r>");
+                            bq_skip_next_softbreak = true;
+                            continue;
+                        } else {
+                            out.push_str(r#"<w:r><w:t xml:space="preserve">: </w:t></w:r>"#);
+                            owned_tail = Some(rest.trim_start().to_string());
+                        }
+                    } else if is_potential_callout_prefix(&bq_lead_buf) {
+                        continue;
+                    } else {
+                        bq_expect_marker = false;
+                        owned_tail = Some(std::mem::take(&mut bq_lead_buf));
+                    }
                 }
-                let sz = heading_level.map(|l| match l {
-                    1 => "<w:sz w:val=\"40\"/>",
-                    2 => "<w:sz w:val=\"32\"/>",
-                    3 => "<w:sz w:val=\"26\"/>",
-                    _ => "<w:sz w:val=\"24\"/>",
-                }).unwrap_or("");
-                let b_tag = if bold || heading_level.is_some() { "<w:b/>" } else { "" };
-                let i_tag = if italic { "<w:i/>" } else { "" };
-                let f_tag = if code_mode { r#"<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>"# } else { "" };
-                body_xml.push_str(&format!(
-                    r#"<w:r><w:rPr>{b_tag}{i_tag}{sz}{f_tag}</w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
-                    xml_escape(&t)
-                ));
+                let text_slice: &str = owned_tail.as_deref().unwrap_or(&t);
+                bq_skip_next_softbreak = false;
+
+                if code_mode {
+                    let parts: Vec<&str> = text_slice.split('\n').collect();
+                    for (idx, line) in parts.iter().enumerate() {
+                        if !line.is_empty() {
+                            out.push_str(&format!(
+                                r#"<w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:sz w:val="19"/><w:szCs w:val="19"/><w:color w:val="24292F"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
+                                xml_escape(line)
+                            ));
+                        }
+                        if idx + 1 < parts.len() {
+                            out.push_str("<w:r><w:br/></w:r>");
+                        }
+                    }
+                } else {
+                    emit_styled_text_run(out, text_slice, bold, italic, strike, link_mode, heading_level, in_table_head);
+                }
             }
-            Event::SoftBreak | Event::HardBreak if in_para => {
-                body_xml.push_str("<w:r><w:br/></w:r>");
+            Event::SoftBreak if in_para => {
+                if !bq_lead_buf.is_empty() {
+                    emit_styled_text_run(out, &bq_lead_buf, bold, italic, strike, link_mode, heading_level, in_table_head);
+                    bq_lead_buf.clear();
+                    bq_expect_marker = false;
+                }
+                if bq_skip_next_softbreak {
+                    bq_skip_next_softbreak = false;
+                } else if code_mode {
+                    out.push_str("<w:r><w:br/></w:r>");
+                } else {
+                    out.push_str(r#"<w:r><w:t xml:space="preserve"> </w:t></w:r>"#);
+                }
+            }
+            Event::HardBreak if in_para => {
+                if !bq_lead_buf.is_empty() {
+                    emit_styled_text_run(out, &bq_lead_buf, bold, italic, strike, link_mode, heading_level, in_table_head);
+                    bq_lead_buf.clear();
+                    bq_expect_marker = false;
+                }
+                bq_skip_next_softbreak = false;
+                out.push_str("<w:r><w:br/></w:r>");
             }
             _ => {}
         }
     }
-    close_para(&mut body_xml, &mut in_para);
+    if blockquote_depth > 0 {
+        close_para(&mut bq_xml, &mut in_para);
+        let (border_color, fill_color) = bq_kind.style_props();
+        let ppr = format!(
+            r#"<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="{border_color}"/></w:pBdr><w:shd w:val="clear" w:fill="{fill_color}"/><w:ind w:left="240" w:right="140"/><w:spacing w:before="80" w:after="100"/>"#
+        );
+        body_xml.push_str(&bq_xml.replace(BQ_PPR_PLACEHOLDER, &ppr));
+    } else {
+        close_para(&mut body_xml, &mut in_para);
+    }
 
     let document_xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:body>{body_xml}<w:sectPr/></w:body>
+  <w:body>{body_xml}<w:sectPr><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body>
 </w:document>"#
     );
 
+    let styles_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:docDefaults>
+    <w:rPrDefault>
+      <w:rPr>
+        <w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI" w:cs="Calibri"/>
+        <w:color w:val="1F2328"/>
+        <w:sz w:val="22"/>
+        <w:szCs w:val="22"/>
+      </w:rPr>
+    </w:rPrDefault>
+    <w:pPrDefault>
+      <w:pPr>
+        <w:spacing w:after="120" w:line="276" w:lineRule="auto"/>
+      </w:pPr>
+    </w:pPrDefault>
+  </w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+    <w:name w:val="Normal"/>
+    <w:qFormat/>
+    <w:pPr>
+      <w:spacing w:after="120" w:line="276" w:lineRule="auto"/>
+    </w:pPr>
+    <w:rPr>
+      <w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI" w:cs="Calibri"/>
+      <w:color w:val="1F2328"/>
+      <w:sz w:val="22"/>
+      <w:szCs w:val="22"/>
+    </w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1">
+    <w:name w:val="heading 1"/>
+    <w:basedOn w:val="Normal"/>
+    <w:next w:val="Normal"/>
+    <w:qFormat/>
+    <w:pPr>
+      <w:keepNext/>
+      <w:spacing w:before="280" w:after="120"/>
+    </w:pPr>
+    <w:rPr>
+      <w:b/>
+      <w:sz w:val="40"/>
+      <w:szCs w:val="40"/>
+    </w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2">
+    <w:name w:val="heading 2"/>
+    <w:basedOn w:val="Normal"/>
+    <w:next w:val="Normal"/>
+    <w:qFormat/>
+    <w:pPr>
+      <w:keepNext/>
+      <w:spacing w:before="240" w:after="100"/>
+    </w:pPr>
+    <w:rPr>
+      <w:b/>
+      <w:sz w:val="30"/>
+      <w:szCs w:val="30"/>
+    </w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading3">
+    <w:name w:val="heading 3"/>
+    <w:basedOn w:val="Normal"/>
+    <w:next w:val="Normal"/>
+    <w:qFormat/>
+    <w:pPr>
+      <w:keepNext/>
+      <w:spacing w:before="200" w:after="80"/>
+    </w:pPr>
+    <w:rPr>
+      <w:b/>
+      <w:sz w:val="25"/>
+      <w:szCs w:val="25"/>
+    </w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading4">
+    <w:name w:val="heading 4"/>
+    <w:basedOn w:val="Normal"/>
+    <w:next w:val="Normal"/>
+    <w:pPr>
+      <w:keepNext/>
+      <w:spacing w:before="160" w:after="60"/>
+    </w:pPr>
+    <w:rPr>
+      <w:b/>
+      <w:sz w:val="23"/>
+      <w:szCs w:val="23"/>
+    </w:rPr>
+  </w:style>
+</w:styles>"#;
+
     let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
   <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
 </Types>"#;
 
@@ -375,22 +912,37 @@ pub async fn export_docx(source: String, output_path: String, title: String) -> 
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
 </Relationships>"#;
 
+    let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#;
+
     let core_xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">
   <dc:title>{}</dc:title>
   <dc:creator>Tildex</dc:creator>
 </cp:coreProperties>"#,
-        xml_escape(&title)
+        xml_escape(title)
     );
 
     let mut zip = ZipWriter::new();
     zip.add_entry("[Content_Types].xml", content_types.as_bytes(), true)?;
     zip.add_entry("_rels/.rels", rels.as_bytes(), true)?;
     zip.add_entry("word/document.xml", document_xml.as_bytes(), true)?;
+    zip.add_entry("word/styles.xml", styles_xml.as_bytes(), true)?;
+    zip.add_entry("word/_rels/document.xml.rels", doc_rels.as_bytes(), true)?;
     zip.add_entry("docProps/core.xml", core_xml.as_bytes(), true)?;
-    stdfs::write(&output_path, zip.finish()).map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(zip.finish())
+}
+
+/// Export Markdown to a valid OOXML Microsoft Word (.docx) document.
+#[command]
+pub async fn export_docx(source: String, output_path: String, title: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let bytes = build_docx_bytes(&source, &title)?;
+        stdfs::write(&output_path, bytes).map_err(|e| e.to_string())?;
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -665,4 +1217,65 @@ pub async fn import_document(path: String) -> Result<ImportedNote, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_docx_export_formatting_and_styles() {
+        let md = "\
+# Main Title
+
+A paragraph with **bold**, *italic*, ~~strike~~, and `inline`.
+
+> [!TIP]
+> Useful hint here.
+
+- Parent item
+  - Nested child item
+
+1. Ordered first
+2. Ordered second
+
+| Key | Action |
+| --- | --- |
+| Save | `Ctrl+S` |
+
+---
+
+```text
+line 1
+line 2
+```
+";
+        let bytes = build_docx_bytes(md, "Test Doc").unwrap();
+
+        let content_types = String::from_utf8(read_zip_entry(&bytes, "[Content_Types].xml").unwrap()).unwrap();
+        assert!(content_types.contains("/word/styles.xml"));
+
+        let doc_rels = String::from_utf8(read_zip_entry(&bytes, "word/_rels/document.xml.rels").unwrap()).unwrap();
+        assert!(doc_rels.contains("Target=\"styles.xml\""));
+
+        let styles = String::from_utf8(read_zip_entry(&bytes, "word/styles.xml").unwrap()).unwrap();
+        assert!(styles.contains("Segoe UI"));
+        assert!(styles.contains("w:styleId=\"Heading1\""));
+        assert!(styles.contains("w:styleId=\"Heading2\""));
+        assert!(styles.contains("w:styleId=\"Heading3\""));
+
+        let doc = String::from_utf8(read_zip_entry(&bytes, "word/document.xml").unwrap()).unwrap();
+        assert!(doc.contains(r#"<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>"#));
+        assert!(doc.contains("<w:tbl>"));
+        assert!(doc.contains(r#"w:fill="F3F4F6""#));
+        assert!(doc.contains(r#"w:fill="DAFBE1""#));
+        assert!(doc.contains(">Tip<"));
+        assert!(!doc.contains("[!TIP]"));
+        assert!(doc.contains(r#"<w:ind w:left="720""#));
+        assert!(!doc.contains("Parent item•"));
+        assert!(doc.contains("<w:strike/>"));
+        assert!(doc.contains(r#"<w:pBdr><w:bottom w:val="single""#));
+        assert!(doc.contains(r#"<w:sz w:val="19"/>"#));
+        assert!(doc.contains("line 1") && doc.contains("<w:br/>") && doc.contains("line 2"));
+    }
 }

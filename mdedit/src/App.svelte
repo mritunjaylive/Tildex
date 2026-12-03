@@ -18,6 +18,7 @@
   import type { TableData } from "./lib/components/TableEditorModal.svelte";
   import type { UndoCheckpoint } from "./lib/components/UndoTimelineModal.svelte";
   import type { InspectorTab } from "./lib/components/RightInspector.svelte";
+  import type { ActiveFormats } from "./lib/editor/format";
   import ToastContainer from "./lib/components/ToastContainer.svelte";
 
   const lazyCache = new Map<string, Promise<any>>();
@@ -102,6 +103,7 @@
   let aiHasSelection = $state(false);
   let showPlugins = $state(false);
   let showShortcuts = $state(false);
+  let activeFormats = $state<ActiveFormats | null>(null);
 
   // Undo Timeline checkpoints per tab & Pomodoro Timer & Voice Dictation
   let undoCheckpointsMap = $state(new Map<string, UndoCheckpoint[]>());
@@ -1091,54 +1093,20 @@
       @media print {
         @page {
           size: ${options.pageSize};
-          margin: ${options.includeBrowserHeaders ? chosenMargin : "0mm"};
+          margin: ${chosenMargin};
+          ${!options.includeBrowserHeaders ? `
+            @top-left { content: none; }
+            @top-center { content: none; }
+            @top-right { content: none; }
+            @bottom-left { content: none; }
+            @bottom-center { content: none; }
+            @bottom-right { content: none; }
+          ` : ""}
         }
-        ${!options.includeBrowserHeaders ? `
-          #app .preview-pane {
-            display: table !important;
-            width: 100% !important;
-            table-layout: fixed !important;
-            border-collapse: collapse !important;
-          }
-          #app .preview-pane .print-page-spacer-top {
-            display: table-header-group !important;
-          }
-          #app .preview-pane .print-page-spacer-bottom {
-            display: table-footer-group !important;
-          }
-          #app .preview-pane .print-spacer-row {
-            display: table-row !important;
-          }
-          #app .preview-pane .print-spacer-cell {
-            display: table-cell !important;
-            height: ${chosenMargin} !important;
-            min-height: ${chosenMargin} !important;
-            line-height: 1px !important;
-            font-size: 1px !important;
-            color: transparent !important;
-            border: none !important;
-            padding: 0 !important;
-          }
-          #app .preview-pane .print-page-body {
-            display: table-row-group !important;
-          }
-          #app .preview-pane .print-body-row {
-            display: table-row !important;
-          }
-          #app .preview-pane .print-body-cell {
-            display: table-cell !important;
-            padding-left: ${chosenMargin} !important;
-            padding-right: ${chosenMargin} !important;
-          }
-          #app .preview-pane .preview-content {
-            padding-left: 0 !important;
-            padding-right: 0 !important;
-          }
-          #app .preview-pane .front-matter {
-            margin: 0 0 16px !important;
-            padding: 10px 14px !important;
-          }
-        ` : ""}
+        #app .preview-pane .front-matter {
+          margin: 0 0 16px !important;
+          padding: 10px 14px !important;
+        }
         ${options.forceLightPaper ? `
           :root, html, body {
             --color-bg: #ffffff !important;
@@ -1230,7 +1198,7 @@
             font-size: 11px;
             color: #6b7280;
             border-bottom: 1px solid #e5e7eb;
-            padding: 0 ${options.includeBrowserHeaders ? "0" : chosenMargin} 6px;
+            padding: 0 0 6px;
             margin-bottom: 14px;
           }
         ` : ""}
@@ -1609,6 +1577,7 @@
       hasSplitPane={secondaryTab !== null}
       autoSave={$settings.autoSave}
       {recentFiles}
+      {activeFormats}
       onformat={(d) => editorRef?.dispatchFormat(d.type)}
       onundo={() => editorRef?.triggerUndo()}
       onredo={() => editorRef?.triggerRedo()}
@@ -1766,6 +1735,7 @@
               {isDark}
               {isPlainText}
               onChange={handleContentChange}
+              onFormatsChange={(f) => { activeFormats = f; }}
               onCursorChange={(l, c, sel, lines, selWords = 0) => {
                 cursorLine = l;
                 cursorCol = c;

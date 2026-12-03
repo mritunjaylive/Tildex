@@ -1,12 +1,15 @@
 <script lang="ts">
+  import type { ActiveFormats } from "../editor/format";
+
   interface Props {
     coords?: { left: number; top: number } | null;
     visible?: boolean;
+    activeFormats?: ActiveFormats | null;
     onformat?: (type: string) => void;
     onai?: () => void;
   }
 
-  let { coords = null, visible = false, onformat, onai }: Props = $props();
+  let { coords = null, visible = false, activeFormats = null, onformat, onai }: Props = $props();
 </script>
 
 {#if visible && coords}
@@ -18,10 +21,10 @@
     aria-label="Selection formatting"
     onmousedown={(e) => e.preventDefault()}
   >
-    <button type="button" onclick={() => onformat?.("bold")} title="Bold"><strong>B</strong></button>
-    <button type="button" onclick={() => onformat?.("italic")} title="Italic"><em>I</em></button>
-    <button type="button" onclick={() => onformat?.("code")} title="Inline code"><code>`</code></button>
-    <button type="button" onclick={() => onformat?.("highlight")} title="Highlight (==text==)">H</button>
+    <button type="button" class:active={!!activeFormats?.bold} aria-pressed={!!activeFormats?.bold} onclick={() => onformat?.("bold")} title="Bold (Ctrl+B)"><strong>B</strong></button>
+    <button type="button" class:active={!!activeFormats?.italic} aria-pressed={!!activeFormats?.italic} onclick={() => onformat?.("italic")} title="Italic (Ctrl+I)"><em>I</em></button>
+    <button type="button" class:active={!!activeFormats?.code} aria-pressed={!!activeFormats?.code} onclick={() => onformat?.("code")} title="Inline code (Ctrl+`)"><code>`</code></button>
+    <button type="button" class:active={!!activeFormats?.highlight} aria-pressed={!!activeFormats?.highlight} onclick={() => onformat?.("highlight")} title="Highlight (==text==)">H</button>
     <button type="button" onclick={() => onformat?.("link")} title="Link">🔗</button>
     <button type="button" class="ai-btn" onclick={() => onai?.()} title="AI Rewrite / Polish">✨ AI</button>
   </div>
@@ -53,6 +56,11 @@
 
   .sel-toolbar button:hover {
     background: var(--color-hover);
+  }
+
+  .sel-toolbar button.active {
+    background: var(--color-accent-subtle, color-mix(in srgb, var(--color-accent) 18%, transparent));
+    color: var(--color-accent);
   }
 
   .sel-toolbar .ai-btn {
