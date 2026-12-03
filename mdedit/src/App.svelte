@@ -1478,7 +1478,7 @@
   const paletteCommands: Command[] = [
     { id: "new-tab",        label: "New Tab",                shortcut: "Ctrl+T",         action: () => tabsStore.newTab() },
     { id: "new-template",   label: "New from Template…",     shortcut: "",               action: () => { showTemplates = true; } },
-    { id: "open-welcome",   label: "Open Welcome / Feature Tour", shortcut: "",          action: () => handleOpenWelcome() },
+    { id: "open-welcome",   label: "Open Welcome Doc",        shortcut: "",          action: () => handleOpenWelcome() },
     { id: "open-sample",    label: "Open Sample Markdown Showcase", shortcut: "",        action: () => handleOpenSampleShowcase() },
     { id: "open-guide",     label: "Open Tildex User Guide",       shortcut: "",        action: () => handleOpenUserGuide() },
     { id: "open-file",      label: "Open File…",             shortcut: "Ctrl+O",         action: () => handleOpenFile() },

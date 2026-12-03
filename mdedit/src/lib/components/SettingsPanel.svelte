@@ -2,6 +2,7 @@
   import { fade, fly } from "svelte/transition";
   import { getVersion } from "@tauri-apps/api/app";
   import { invoke } from "@tauri-apps/api/core";
+  import { open as openExternal } from "@tauri-apps/plugin-shell";
   import { settings, DEFAULT_EDITOR_FONT } from "../stores/settings";
   import type {
     Theme,
@@ -650,7 +651,11 @@
         <div class="about-mini">
           <div><strong>Tildex v{appVersion}</strong> — Local-First Markdown Studio</div>
           <div class="about-credit">Made with ❤️ by <strong>Mritunjay Pandey</strong></div>
-          <div class="about-contact">Contact: <a href="mailto:mritunjay@mritunjaylive.in">mritunjay@mritunjaylive.in</a></div>
+          <div class="about-contact">
+            Contact: <a href="mailto:mritunjay@mritunjaylive.in" onclick={(e) => { e.preventDefault(); openExternal("mailto:mritunjay@mritunjaylive.in"); }}>mritunjay@mritunjaylive.in</a>
+            · <a href="https://github.com/mritunjaylive" onclick={(e) => { e.preventDefault(); openExternal("https://github.com/mritunjaylive"); }}>GitHub</a>
+            · <a href="https://x.com/mritunjaylive" onclick={(e) => { e.preventDefault(); openExternal("https://x.com/mritunjaylive"); }}>X (@mritunjaylive)</a>
+          </div>
         </div>
         {#if onopenAbout}
           <button

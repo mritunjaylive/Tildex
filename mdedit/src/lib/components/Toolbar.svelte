@@ -565,7 +565,7 @@
             {@render menuItem("Keyboard Shortcuts…", "keyboard", "Ctrl+/", () => runAction(onopenShortcuts))}
             {@render menuItem("Sample Showcase.md", "star", "", () => runAction(onopenSampleMarkdown))}
             {@render menuItem("Tildex User Guide", "book", "", () => runAction(onopenUserGuide))}
-            {@render menuItem("Interactive Welcome Tour", "callout", "", () => runAction(onopenWelcome))}
+            {@render menuItem("Welcome Doc", "callout", "", () => runAction(onopenWelcome))}
             <div class="dd-sep"></div>
             {@render menuItem("About Tildex & Updates", "callout", "", () => runAction(onopenAbout))}
             <div class="dd-footer">Made with ❤️ by Mritunjay Pandey</div>

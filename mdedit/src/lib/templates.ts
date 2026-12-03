@@ -21,8 +21,8 @@ function todayIso(): string {
 export const DOCUMENT_TEMPLATES: DocTemplate[] = [
   {
     id: "welcome",
-    title: "Welcome & Feature Tour",
-    description: "Interactive tour of Tildex syntax, callouts, math, Mermaid, TOC, and shortcuts.",
+    title: "Welcome Doc",
+    description: "Starter overview of Tildex syntax, callouts, math, Mermaid, TOC, and shortcuts.",
     badge: "Guide",
     suggestedName: "Welcome to Tildex.md",
     build: () => `---

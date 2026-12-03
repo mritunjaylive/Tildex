@@ -36,7 +36,7 @@ Welcome to **Tildex**, a local-first Markdown and plain-text desktop studio for 
   - **Inspector:** Toggle the dockable Right Inspector panel.
   - **Export ▾:** Print / Save as PDF, Standalone HTML, Copy HTML, Save As, Word (`.docx`), EPUB (`.epub`), LaTeX (`.tex`), and Static Site publisher.
   - **Tools ▾:** Presentation Slides, Search in Folder (`Ctrl+Shift+F`), Secondary Split Pane, Git Source Control, Version History & Diff, Undo Timeline, Knowledge Graph, Daily Calendar, Writing Stats, Focus/Typewriter/Zen (`F11`) modes, Encrypt/Decrypt, AI Assistant, Plugins, and Trash.
-  - **Help ▾:** **Sample Showcase.md**, **Tildex User Guide**, **Interactive Welcome Tour**, and **About Tildex & Updates**.
+  - **Help ▾:** **Sample Showcase.md**, **Tildex User Guide**, **Welcome Doc**, and **About Tildex & Updates**.
   - **Command Palette** (`Ctrl+Shift+P`) & **Settings** (`Ctrl+Shift+,`).
 
 ### Unified Dockable Right Inspector
@@ -112,3 +112,4 @@ Open **Settings** (`Ctrl+Shift+,`) to configure:
 Built with ❤️ by **Mritunjay Pandey**
 Email: [mritunjay@mritunjaylive.in](mailto:mritunjay@mritunjaylive.in)
 GitHub: https://github.com/mritunjaylive/Tildex
+X: https://x.com/mritunjaylive

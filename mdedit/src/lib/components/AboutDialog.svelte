@@ -26,6 +26,8 @@
 
   let appVersion = $state("1.0.0");
   const AUTHOR_EMAIL = "mritunjay@mritunjaylive.in";
+  const GITHUB_PROFILE_URL = "https://github.com/mritunjaylive";
+  const X_PROFILE_URL = "https://x.com/mritunjaylive";
 
   onMount(async () => {
     try {
@@ -144,6 +146,26 @@
         <button type="button" class="copy-email-btn" onclick={copyEmail} title="Copy email address">
           {emailCopied ? "Copied!" : "Copy"}
         </button>
+      </div>
+      <div class="social-row">
+        <a
+          class="social-pill"
+          href={GITHUB_PROFILE_URL}
+          title="GitHub: github.com/mritunjaylive"
+          onclick={(e) => { e.preventDefault(); openExternal(GITHUB_PROFILE_URL); }}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 007.86 10.92c.58.11.79-.25.79-.55v-2.14c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.16 1.18a10.97 10.97 0 015.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.76.11 3.05.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.55A11.5 11.5 0 0023.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+          <span>GitHub</span>
+        </a>
+        <a
+          class="social-pill"
+          href={X_PROFILE_URL}
+          title="X: @mritunjaylive"
+          onclick={(e) => { e.preventDefault(); openExternal(X_PROFILE_URL); }}
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+          <span>@mritunjaylive</span>
+        </a>
       </div>
     </div>
 
@@ -273,6 +295,33 @@
   .copy-email-btn:hover {
     background: var(--color-hover);
     color: var(--color-text);
+  }
+  .social-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+  }
+  .social-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--color-text);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    text-decoration: none;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+  .social-pill:hover {
+    background: var(--color-hover);
+    border-color: var(--color-accent);
+    color: var(--color-accent);
   }
 
   .update-status { font-size: 12px; color: var(--color-accent); margin: 0 0 12px; }
