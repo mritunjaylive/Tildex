@@ -41,7 +41,7 @@ grep-regex = "0.1"
 regex = "1"
 
 # Async runtime
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
 
 # Lazy statics
 once_cell = "1"
@@ -58,6 +58,10 @@ crc32fast = "1"
 
 # Integrity verification for GitHub auto-updater
 sha2 = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [features]
 devtools = ["tauri/devtools"]

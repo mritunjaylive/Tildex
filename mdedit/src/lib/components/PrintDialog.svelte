@@ -2,6 +2,7 @@
   import { fade, fly } from "svelte/transition";
 
   export interface PrintOptions {
+    mode: "pdf" | "print";
     pageSize: "A4" | "letter" | "legal";
     margins: "narrow" | "normal" | "wide";
     scale: number;
@@ -26,8 +27,8 @@
   let includeBrowserHeaders = $state(false);
   let forceLightPaper = $state(true);
 
-  function submitPrint() {
-    onprint?.({ pageSize, margins, scale, includeHeader, includeBrowserHeaders, forceLightPaper });
+  function submitPrint(mode: "pdf" | "print" = "pdf") {
+    onprint?.({ mode, pageSize, margins, scale, includeHeader, includeBrowserHeaders, forceLightPaper });
     onclose?.();
   }
 
@@ -120,7 +121,8 @@
 
     <div class="print-footer">
       <button type="button" class="btn-secondary" onclick={onclose}>Cancel</button>
-      <button type="button" class="btn-primary" onclick={submitPrint}>Print / Save PDF…</button>
+      <button type="button" class="btn-secondary" onclick={() => submitPrint("print")}>Print…</button>
+      <button type="button" class="btn-primary" onclick={() => submitPrint("pdf")}>Save PDF…</button>
     </div>
   </div>
 {/if}

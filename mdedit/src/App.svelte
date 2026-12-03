@@ -1073,8 +1073,22 @@
   }
 
   async function executePrint(options: PrintOptions) {
-    const marginMap = { narrow: "12mm", normal: "20mm", wide: "28mm" } as const;
-    const chosenMargin = marginMap[options.margins];
+    const marginMmMap = { narrow: 12, normal: 20, wide: 28 } as const;
+    const marginMm = marginMmMap[options.margins];
+    const chosenMargin = `${marginMm}mm`;
+    const tabTitle = (activeTab?.title ?? "Document").replace(/["\\]/g, "");
+
+    let pdfOutputPath: string | null = null;
+    if (options.mode === "pdf") {
+      const baseName = tabTitle.replace(/\.(md|markdown|mdown|txt|tildex-enc)$/i, "") || "Document";
+      const chosen = await saveDialog({
+        defaultPath: `${baseName}.pdf`,
+        filters: [{ name: "PDF Document", extensions: ["pdf"] }],
+      });
+      if (!chosen) return;
+      pdfOutputPath = chosen;
+    }
+
     const prev = $settings.viewMode;
     settings.update(s => ({ ...s, viewMode: "preview" }));
     await tick();
@@ -1088,19 +1102,18 @@
 
     const printStyleEl = document.createElement("style");
     printStyleEl.id = "tildex-dynamic-print";
-    const tabTitle = (activeTab?.title ?? "Document").replace(/["\\]/g, "");
     printStyleEl.textContent = `
       @media print {
         @page {
           size: ${options.pageSize};
           margin: ${chosenMargin};
           ${!options.includeBrowserHeaders ? `
-            @top-left { content: none; }
-            @top-center { content: none; }
-            @top-right { content: none; }
-            @bottom-left { content: none; }
-            @bottom-center { content: none; }
-            @bottom-right { content: none; }
+            @top-left { content: ""; }
+            @top-center { content: ""; }
+            @top-right { content: ""; }
+            @bottom-left { content: ""; }
+            @bottom-center { content: ""; }
+            @bottom-right { content: ""; }
           ` : ""}
         }
         #app .preview-pane .front-matter {
@@ -1214,6 +1227,37 @@
       settings.update(s => ({ ...s, viewMode: prev }));
       window.removeEventListener("afterprint", cleanup);
     };
+
+    if (pdfOutputPath) {
+      await new Promise((r) => setTimeout(r, 150));
+      let fellBackToPrint = false;
+      try {
+        await invoke("export_webview_pdf", {
+          outputPath: pdfOutputPath,
+          pageSize: options.pageSize,
+          marginMm,
+          includeBrowserHeaders: options.includeBrowserHeaders,
+          title: tabTitle,
+        });
+        toast.success(`Exported PDF: ${pdfOutputPath.split(/[\\/]/).pop()}`);
+      } catch (e) {
+        const msg = String(e);
+        if (msg.includes("only supported on Windows")) {
+          fellBackToPrint = true;
+          window.addEventListener("afterprint", cleanup);
+          window.print();
+          setTimeout(() => { if (printStyleEl.isConnected) cleanup(); }, 1500);
+          return;
+        }
+        toast.error(`PDF export failed: ${msg}`);
+      } finally {
+        if (!fellBackToPrint && printStyleEl.isConnected) {
+          cleanup();
+        }
+      }
+      return;
+    }
+
     window.addEventListener("afterprint", cleanup);
 
     setTimeout(() => {

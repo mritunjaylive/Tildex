@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import { renderMath } from "../preview/math";
   import { renderMermaid } from "../preview/mermaid";
   import { enhanceCodeBlocks, enhanceCheckboxes, resolvePreviewImages } from "../preview/enhance";
@@ -23,6 +24,50 @@
   let speakerNotes = $state("");
   let stageEl: HTMLElement | undefined = $state();
   let slideContainer: HTMLElement | undefined = $state();
+  let enteredFullscreen = false;
+
+  async function enterFullscreen() {
+    if (enteredFullscreen) return;
+    try {
+      const win = getCurrentWindow();
+      const alreadyFs = await win.isFullscreen().catch(() => false);
+      if (!alreadyFs) {
+        await win.setFullscreen(true);
+        enteredFullscreen = true;
+      }
+    } catch {
+      try {
+        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+          await document.documentElement.requestFullscreen();
+          enteredFullscreen = true;
+        }
+      } catch {}
+    }
+    await recomputeFit();
+  }
+
+  async function leaveFullscreen() {
+    if (!enteredFullscreen) return;
+    enteredFullscreen = false;
+    try {
+      await getCurrentWindow().setFullscreen(false);
+    } catch {
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen();
+        }
+      } catch {}
+    }
+  }
+
+  function exitPresentation() {
+    void leaveFullscreen();
+    onclose?.();
+  }
+
+  onDestroy(() => {
+    void leaveFullscreen();
+  });
 
   interface ParsedSlide {
     markdown: string;
@@ -91,6 +136,14 @@
   }
 
   $effect(() => {
+    if (visible) {
+      void enterFullscreen();
+    } else {
+      void leaveFullscreen();
+    }
+  });
+
+  $effect(() => {
     if (!visible) return;
     if (slideIndex >= totalSlides) slideIndex = Math.max(0, totalSlides - 1);
   });
@@ -132,7 +185,7 @@
 
   function handleKeydown(e: KeyboardEvent) {
     if (!visible) return;
-    if (e.key === "Escape") { e.preventDefault(); onclose?.(); }
+    if (e.key === "Escape") { e.preventDefault(); exitPresentation(); }
     else if (e.key === "ArrowRight" || e.key === " " || e.key === "PageDown") { e.preventDefault(); nextSlide(); }
     else if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); prevSlide(); }
     else if (e.key === "Home") { e.preventDefault(); slideIndex = 0; }
@@ -183,7 +236,7 @@
         {#if speakerNotes}
           <button type="button" onclick={() => { showNotes = !showNotes; }}>Notes (N)</button>
         {/if}
-        <button type="button" class="exit-btn" onclick={onclose}>Exit (Esc)</button>
+        <button type="button" class="exit-btn" onclick={exitPresentation}>Exit (Esc)</button>
       </div>
     </div>
   </div>

@@ -232,6 +232,7 @@ pub fn run() {
             os::ai_chat_completion,
             os::reveal_in_explorer,
             os::get_executable_path,
+            os::export_webview_pdf,
         ])
         .setup(|app| {
             // Ensure Windows taskbar & Alt+Tab show the Tildex icon reliably even with `decorations: false`

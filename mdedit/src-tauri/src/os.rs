@@ -777,6 +777,111 @@ pub fn get_executable_path() -> Result<String, String> {
     Ok(s)
 }
 
+/// Export the current main webview contents directly to a `.pdf` file via Windows WebView2 `PrintToPdf`
+/// with native page size, margins, background colors, and header/footer suppression.
+#[command]
+pub async fn export_webview_pdf(
+    app: tauri::AppHandle,
+    output_path: String,
+    page_size: String,
+    margin_mm: f64,
+    include_browser_headers: bool,
+    title: String,
+) -> Result<(), String> {
+    let trimmed = output_path.trim().to_string();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Invalid PDF output path.".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::Manager;
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Environment6, ICoreWebView2_7,
+        };
+        use webview2_com::PrintToPdfCompletedHandler;
+        use windows_core::{Interface, PCWSTR};
+
+        let window = app
+            .get_webview_window("main")
+            .ok_or_else(|| "Main window not found.".to_string())?;
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+        let (page_w, page_h) = match page_size.to_ascii_lowercase().as_str() {
+            "letter" => (8.5_f64, 11.0_f64),
+            "legal" => (8.5_f64, 14.0_f64),
+            _ => (8.27_f64, 11.69_f64),
+        };
+        let margin_in = (margin_mm / 25.4).clamp(0.0, 2.5);
+
+        window
+            .with_webview(move |webview| {
+                let mut tx_opt = Some(tx);
+                let init_res: Result<(), String> = (|| unsafe {
+                    let controller = webview.controller();
+                    let core = controller.CoreWebView2().map_err(|e| e.to_string())?;
+                    let core7: ICoreWebView2_7 = core.cast().map_err(|e| e.to_string())?;
+                    let env = webview.environment();
+                    let env6: ICoreWebView2Environment6 = env.cast().map_err(|e| e.to_string())?;
+
+                    let settings = env6.CreatePrintSettings().map_err(|e| e.to_string())?;
+                    settings.SetPageWidth(page_w).map_err(|e| e.to_string())?;
+                    settings.SetPageHeight(page_h).map_err(|e| e.to_string())?;
+                    settings.SetMarginTop(margin_in).map_err(|e| e.to_string())?;
+                    settings.SetMarginBottom(margin_in).map_err(|e| e.to_string())?;
+                    settings.SetMarginLeft(margin_in).map_err(|e| e.to_string())?;
+                    settings.SetMarginRight(margin_in).map_err(|e| e.to_string())?;
+                    settings.SetShouldPrintBackgrounds(true).map_err(|e| e.to_string())?;
+                    settings
+                        .SetShouldPrintHeaderAndFooter(include_browser_headers)
+                        .map_err(|e| e.to_string())?;
+
+                    if include_browser_headers && !title.trim().is_empty() {
+                        let wide_title: Vec<u16> =
+                            title.trim().encode_utf16().chain(std::iter::once(0)).collect();
+                        let _ = settings.SetHeaderTitle(PCWSTR(wide_title.as_ptr()));
+                    }
+
+                    let wide_path: Vec<u16> =
+                        trimmed.encode_utf16().chain(std::iter::once(0)).collect();
+                    let cb_tx = tx_opt.take();
+                    let handler = PrintToPdfCompletedHandler::create(Box::new(move |err, ok| {
+                        if let Some(sender) = cb_tx {
+                            let res = match err {
+                                Err(e) => Err(format!("PDF export failed: {e}")),
+                                Ok(()) if ok => Ok(()),
+                                Ok(()) => Err("WebView2 reported PDF export did not succeed.".to_string()),
+                            };
+                            let _ = sender.send(res);
+                        }
+                        Ok(())
+                    }));
+
+                    core7
+                        .PrintToPdf(PCWSTR(wide_path.as_ptr()), &settings, &handler)
+                        .map_err(|e| format!("Failed to start PDF export: {e}"))?;
+                    Ok(())
+                })();
+
+                if let Err(err) = init_res {
+                    if let Some(sender) = tx_opt.take() {
+                        let _ = sender.send(Err(err));
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+
+        rx.await
+            .map_err(|_| "PDF export was cancelled before completion.".to_string())?
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, page_size, margin_mm, include_browser_headers, title);
+        Err("Direct WebView PDF export is only supported on Windows.".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
